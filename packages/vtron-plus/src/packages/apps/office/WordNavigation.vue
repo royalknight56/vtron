@@ -5,6 +5,7 @@
       @input="showResults" @keydown.enter.prevent="step($event.shiftKey ? -1 : 1); searchInput?.focus({ preventScroll: true })" />
     <div class="nav-tabs" aria-label="导航视图">
       <button :aria-pressed="tab === 'headings'" @click="tab = 'headings'">标题</button>
+      <button v-if="pageCount" :aria-pressed="tab === 'pages'" @click="openPages">页</button>
       <button :aria-pressed="tab === 'results'" @click="tab = 'results'">结果</button>
     </div>
     <template v-if="tab === 'headings'">
@@ -19,6 +20,11 @@
         <p v-if="!headings.length">文档中没有标题</p>
       </div>
     </template>
+    <div v-else-if="tab === 'pages'" ref="pageList" class="nav-list page-list">
+      <button v-for="page in Math.min(pageCount, visiblePages)" :key="page" :data-page="page" class="page-link"
+        :aria-current="page === currentPage ? 'page' : undefined" @click="emit('page', page)">第 {{ page }} 页</button>
+      <button v-if="pageCount > visiblePages" @click="visiblePages += 60">显示更多页面</button>
+    </div>
     <template v-else>
       <div class="find-actions">
         <span aria-live="polite">{{ matches.length }} 处</span>
@@ -41,30 +47,41 @@
 </template>
 <script setup lang="ts">
 import { wordHeadings } from './wordToc';
+import { wordOutlineLevel } from './wordStyles';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { searchDocument } from './wordSearch';
 
-const props = defineProps<{ editor?: HTMLElement; workspace?: HTMLElement; revision: number; readOnly: boolean }>();
-const emit = defineEmits<{ (e: 'close'): void; (e: 'replace', ranges: Range[], text: string): void; (e: 'report', message: string): void }>();
+const props = defineProps<{
+  editor?: HTMLElement; workspace?: HTMLElement; revision: number; readOnly: boolean;
+  pageCount: number; currentPage: number;
+}>();
+const emit = defineEmits<{
+  (e: 'close'): void;
+  (e: 'replace', ranges: Range[], text: string, all?: boolean): void;
+  (e: 'report', message: string): void;
+  (e: 'page', page: number): void;
+}>();
 const query = ref('');
 const replacement = ref('');
-const tab = ref<'headings' | 'results'>('headings');
+const tab = ref<'headings' | 'pages' | 'results'>('headings');
 const showReplace = ref(false);
 const selected = ref(-1);
 const limit = ref(60);
+const visiblePages = ref(60);
+const pageList = ref<HTMLElement>();
 const searchInput = ref<HTMLInputElement>();
 const collapsed = ref(new Set<HTMLElement>());
 const currentHeading = ref<HTMLElement>();
 const headings = computed(() => {
   props.revision;
   return (props.editor ? wordHeadings(props.editor) : [])
-    .map((el, index) => ({ el, index, title: el.textContent!.trim(), level: Number(el.tagName[1]) }));
+    .map((el, index) => ({ el, index, title: el.textContent!.trim(), level: wordOutlineLevel(el) }));
 });
 const visibleHeadings = computed(() => {
-  let hiddenBelow = 7;
+  let hiddenBelow = 10;
   return headings.value.flatMap((item, i, all) => {
     if (item.level > hiddenBelow) return [];
-    hiddenBelow = collapsed.value.has(item.el) ? item.level : 7;
+    hiddenBelow = collapsed.value.has(item.el) ? item.level : 10;
     return [{ ...item, children: Boolean(all[i + 1] && all[i + 1].level > item.level) }];
   });
 });
@@ -89,7 +106,27 @@ function openSearch(replace: boolean) {
     query.value = selection.toString();
   nextTick(() => { searchInput.value?.focus(); searchInput.value?.select(); });
 }
-defineExpose({ openSearch });
+function openPages() {
+  if (props.pageCount) tab.value = 'pages';
+}
+watch([() => props.pageCount, () => props.currentPage, tab], () => {
+  if (tab.value !== 'pages') return;
+  if (!props.pageCount) {
+    tab.value = 'headings';
+    return;
+  }
+  visiblePages.value = Math.max(visiblePages.value, props.currentPage);
+  nextTick(() => {
+    const list = pageList.value;
+    const selected = list?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!list || !selected) return;
+    const bounds = list.getBoundingClientRect();
+    const item = selected.getBoundingClientRect();
+    if (item.top < bounds.top) list.scrollTop -= bounds.top - item.top;
+    else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
+  });
+});
+defineExpose({ openSearch, openPages });
 function selectRange(range: Range) {
   props.editor?.focus({ preventScroll: true });
   const selection = window.getSelection();
@@ -154,9 +191,8 @@ function replaceCurrent() {
 function replaceAll() {
   if (props.readOnly) return;
   const results = matches.value.slice();
-  emit('replace', results.reverse().map(item => item.range), replacement.value);
+  emit('replace', results.reverse().map(item => item.range), replacement.value, true);
   selected.value = -1;
-  emit('report', `已替换 ${results.length} 处`);
 }
 </script>
 <style scoped>
@@ -166,9 +202,22 @@ function replaceAll() {
 .word-navigation header strong { font-size: 15px; }
 .word-navigation input { width: 100%; min-width: 0; border: 1px solid #aab3bf; padding: 5px 7px; }
 .nav-tabs { border-bottom: 1px solid var(--word-line); }
-.nav-tabs button[aria-pressed=true] { border-bottom: 2px solid var(--word-blue); color: var(--word-blue); }
-.word-navigation button { padding: 3px 6px; text-align: left; }
+.word-navigation button {
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.word-navigation button:not(:disabled):hover { background: #f0f5fc; }
+.word-navigation button:focus-visible { outline: 2px solid var(--word-blue); outline-offset: -2px; }
+.word-navigation button:disabled { opacity: 0.45; cursor: default; }
+.nav-tabs button { border-bottom: 2px solid transparent; }
+.nav-tabs button[aria-pressed=true] { border-bottom-color: var(--word-blue); color: var(--word-blue); }
 .nav-list { overflow: auto; min-height: 0; }
+.page-list button { display: block; width: 100%; min-height: 30px; border-radius: 3px; }
 .heading-row { display: flex; align-items: center; }
 .disclosure { width: 20px; flex: none; }
 .heading { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -4,13 +4,21 @@ export interface CommentText {
   date: string;
   initials: string;
 }
-export interface WordComment extends CommentText {
+export interface WordCommentReply extends CommentText {
+  id: string;
+  parentId?: string;
+}
+export interface CommentThread extends CommentText {
+  resolved: boolean;
+  replies: WordCommentReply[];
+}
+export interface WordComment extends CommentThread {
   start: HTMLElement;
   end?: HTMLElement;
 }
 export const commentSelector = 'span[data-word-comment],span[data-word-comment-end]';
 
-export function commentMarker(id: string, data?: CommentText) {
+export function commentMarker(id: string, data?: CommentThread) {
   const marker = document.createElement('span');
   marker.contentEditable = 'false';
   if (data) {
@@ -18,22 +26,49 @@ export function commentMarker(id: string, data?: CommentText) {
     marker.dataset.author = data.author;
     marker.dataset.date = data.date;
     marker.dataset.initials = data.initials;
+    if (data.resolved) marker.dataset.wordCommentResolved = '';
+    if (data.replies.length) marker.dataset.wordCommentReplies = JSON.stringify(data.replies);
     marker.title = data.text;
     marker.tabIndex = 0;
     marker.setAttribute('role', 'button');
     marker.setAttribute('aria-label', '批注：' + data.text);
+    // Blink inserts a line break when pasting an empty non-editable inline.
+    const icon = document.createElement('i');
+    icon.setAttribute('aria-hidden', 'true');
+    marker.append(icon);
   } else {
     marker.dataset.wordCommentEnd = id;
     marker.setAttribute('aria-hidden', 'true');
   }
   return marker.outerHTML;
 }
-export function commentText(node: HTMLElement): CommentText {
+function commentReplies(value: string | undefined): WordCommentReply[] {
+  if (!value) return [];
+  try {
+    const replies: unknown = JSON.parse(value);
+    if (!Array.isArray(replies)) return [];
+    const ids = new Set<string>();
+    return replies.flatMap((reply) => {
+      if (!reply || typeof reply.id !== 'string' || !reply.id || ids.has(reply.id) ||
+          typeof reply.text !== 'string' || typeof reply.author !== 'string' ||
+          typeof reply.date !== 'string' || typeof reply.initials !== 'string') return [];
+      ids.add(reply.id);
+      const { id, text, author, date, initials } = reply;
+      const parentId = typeof reply.parentId === 'string' ? reply.parentId : undefined;
+      return [{ id, text, author, date, initials, parentId }];
+    });
+  } catch {
+    return [];
+  }
+}
+export function commentText(node: HTMLElement): CommentThread {
   return {
     text: node.title,
     author: node.dataset.author || '',
     date: node.dataset.date || '',
     initials: node.dataset.initials || '',
+    resolved: node.hasAttribute('data-word-comment-resolved'),
+    replies: commentReplies(node.dataset.wordCommentReplies),
   };
 }
 export function wordComments(root: HTMLElement) {
@@ -70,41 +105,4 @@ export function rekeyComments(root: HTMLElement, makeId: (index: number) => stri
   for (const end of Array.from(root.querySelectorAll<HTMLElement>('span[data-word-comment-end]')))
     if (!ends.has(end)) end.remove();
   return records;
-}
-
-export function readComments(xml: string, ns: string) {
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
-  const result = new Map<string, CommentText>();
-  for (const node of Array.from(doc.getElementsByTagNameNS(ns, 'comment'))) {
-    const get = (key: string) => node.getAttributeNS(ns, key) || '';
-    const paragraphs = Array.from(node.getElementsByTagNameNS(ns, 'p'));
-    const text = paragraphs
-      .map((p) =>
-        Array.from(p.getElementsByTagNameNS(ns, '*'))
-          .map((el) => {
-            if (el.localName === 't') return el.textContent || '';
-            if (el.localName === 'br' || el.localName === 'cr') return '\n';
-            if (el.localName === 'tab') return '\t';
-            return '';
-          })
-          .join('')
-      )
-      .join('\n');
-    result.set(get('id'), { text, author: get('author'), date: get('date'), initials: get('initials') });
-  }
-  return result;
-}
-
-export function commentsXml(records: WordComment[], ns: string, escape: (text: string) => string) {
-  const xml = records
-    .map((entry, i) => {
-      const paragraphs = entry.text
-        .split('\n')
-        .map((line) => `<w:p><w:r><w:t xml:space="preserve">${escape(line)}</w:t></w:r></w:p>`);
-      const date =
-        entry.date && Number.isFinite(Date.parse(entry.date)) ? ` w:date="${escape(entry.date)}"` : '';
-      return `<w:comment w:id="${i}" w:author="${escape(entry.author)}" w:initials="${escape(entry.initials)}"${date}>${paragraphs.join('')}</w:comment>`;
-    })
-    .join('');
-  return `<w:comments xmlns:w="${ns}">${xml}</w:comments>`;
 }

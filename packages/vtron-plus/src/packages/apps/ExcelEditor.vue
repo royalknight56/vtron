@@ -9,22 +9,22 @@
     @paste="onPaste"
   >
     <OfficeTitlebar class="office-title" @close="closeWindow">
-      <span class="app-icon" aria-hidden="true">X</span>
+      <span class="app-icon" aria-hidden="true"><ExcelRibbonIcon name="table" /></span>
       <input v-model="documentName" class="document-name" aria-label="工作簿名称" @change="renameDocument" />
       <span class="save-state" role="status">{{
         dirty ? '未保存' : filePath ? '已保存' : '新建工作簿'
       }}</span>
       <div class="quick-actions">
         <button title="保存 Ctrl+S" aria-label="保存" @click="saveFile()">
-          <svg viewBox="0 0 20 20"><path d="M3 2h12l3 3v13H2V2h1Zm2 0v6h9V2M5 18v-7h10v7M11 3v3" /></svg>
+          <ExcelRibbonIcon name="save" />
         </button>
-        <button title="撤销 Ctrl+Z" aria-label="撤销" :disabled="!undoStack.length" @click="undo">↶</button>
-        <button title="重做 Ctrl+Y" aria-label="重做" :disabled="!redoStack.length" @click="redo">↷</button>
+        <button title="撤销 Ctrl+Z" aria-label="撤销" :disabled="!undoStack.length" @click="undo"><ExcelRibbonIcon name="undo" /></button>
+        <button title="重做 Ctrl+Y" aria-label="重做" :disabled="!redoStack.length" @click="redo"><ExcelRibbonIcon name="redo" /></button>
       </div>
     </OfficeTitlebar>
     <nav class="ribbon-tabs" role="tablist" aria-label="Excel 功能区">
       <button
-        v-for="item in tabs"
+        v-for="item in visibleTabs"
         :key="item.id"
         :class="{ active: tab === item.id, 'file-tab': item.id === 'file' }"
         role="tab"
@@ -39,11 +39,11 @@
         <div class="ribbon-group clipboard-group">
           <div class="group-controls">
             <button class="large-tool" @click="pasteClipboard()">
-              <span class="large-symbol">▣</span>粘贴
+              <ExcelRibbonIcon name="paste" /> 粘贴
             </button>
-            <div class="stack">
-              <button @click="copySelection(true)">剪切</button><button @click="copySelection()">复制</button
-              ><button @click="pasteClipboard(true)">粘贴值</button><button @click="clearValues">清除内容</button>
+            <div class="stack two-column-tools">
+              <button @click="copySelection(true)"><ExcelRibbonIcon name="cut" /> 剪切</button><button @click="copySelection()"><ExcelRibbonIcon name="copy" /> 复制</button
+              ><button @click="pasteClipboard(true)"><ExcelRibbonIcon name="paste-values" /> 粘贴值</button><button @click="clearValues"><ExcelRibbonIcon name="clear" /> 清除内容</button>
             </div>
           </div>
           <small>剪贴板</small>
@@ -72,42 +72,54 @@
             <div class="format-row">
               <button
                 :class="{ pressed: currentCell.b }"
+                :aria-pressed="!!currentCell.b"
+                aria-label="加粗"
                 title="加粗 Ctrl+B"
                 @click="format({ b: !currentCell.b })"
               >
-                <b>B</b></button
+                <ExcelRibbonIcon name="bold" /></button
               ><button
                 :class="{ pressed: currentCell.i }"
+                :aria-pressed="!!currentCell.i"
+                aria-label="斜体"
                 title="斜体 Ctrl+I"
                 @click="format({ i: !currentCell.i })"
               >
-                <i>I</i></button
+                <ExcelRibbonIcon name="italic" /></button
               ><button
                 :class="{ pressed: currentCell.u }"
+                :aria-pressed="!!currentCell.u"
+                aria-label="下划线"
                 title="下划线 Ctrl+U"
                 @click="format({ u: !currentCell.u })"
               >
-                <u>U</u></button
-              ><label class="color-tool" title="填充颜色"
-                ><span :style="{ backgroundColor: currentCell.bg || '#ffff00' }">▰</span
-                ><input
+                <ExcelRibbonIcon name="underline" /></button
+              ><label class="color-tool" title="填充颜色">
+                <ExcelRibbonIcon name="fill-color" :style="{ '--ribbon-icon-swatch': currentCell.bg || '#ffff00' }" />
+                <input
                   type="color"
                   aria-label="填充颜色"
                   :value="currentCell.bg || '#ffff00'"
-                  @input="format({ bg: eventValue($event) })" /></label
-              ><label class="color-tool" title="字体颜色"
-                ><span :style="{ borderBottomColor: currentCell.fc || '#c00000' }">A</span
-                ><input
+                  @input="format({ bg: eventValue($event) })"
+                />
+              </label
+              ><label class="color-tool" title="字体颜色">
+                <ExcelRibbonIcon name="font-color" :style="{ '--ribbon-icon-swatch': currentCell.fc || '#c00000' }" />
+                <input
                   type="color"
                   aria-label="字体颜色"
                   :value="currentCell.fc || '#c00000'"
-                  @input="format({ fc: eventValue($event) })" /></label
+                  @input="format({ fc: eventValue($event) })"
+                />
+              </label
               ><button
                 :class="{ pressed: currentCell.border }"
+                :aria-pressed="!!currentCell.border"
+                aria-label="所有边框"
                 title="所有边框"
                 @click="format({ border: !currentCell.border })"
               >
-                ▦
+                <ExcelRibbonIcon name="border" />
               </button>
             </div>
           </div>
@@ -120,15 +132,16 @@
                 v-for="align in alignments"
                 :key="align.id"
                 :class="{ pressed: currentCell.a === align.id }"
-                :title="align.label"
+                :title="align.label" :aria-label="align.label" :aria-pressed="currentCell.a === align.id"
                 @click="format({ a: align.id })"
               >
-                <svg viewBox="0 0 20 20"><path :d="align.path" /></svg></button
-              ><button :class="{ pressed: currentCell.wrap }" @click="format({ wrap: !currentCell.wrap })">
-                自动换行
+                <ExcelRibbonIcon :name="align.icon" /></button
+              ><button :class="{ pressed: currentCell.wrap }" :aria-pressed="!!currentCell.wrap" @click="format({ wrap: !currentCell.wrap })">
+                <ExcelRibbonIcon name="wrap" /> 自动换行
               </button>
             </div>
-            <button :class="{ pressed: !!currentMerge }" @click="mergeSelection">
+            <button :class="{ pressed: !!currentMerge }" :aria-pressed="!!currentMerge" @click="mergeSelection">
+              <ExcelRibbonIcon name="merge" />
               {{ currentMerge ? '取消合并' : '合并居中' }}
             </button>
           </div>
@@ -154,33 +167,34 @@
               <option value="edit">自定义格式…</option>
             </select>
             <div class="format-row">
-              <button title="货币格式" @click="format({ fmt: 'currency' })">¥</button
-              ><button title="百分比格式" @click="format({ fmt: 'percent', decimals: 0 })">%</button
-              ><button title="千位分隔数值" @click="format({ fmt: 'number' })">,</button>
-              <button title="增加小数位数" aria-label="增加小数位数" @click="changeDecimals(1)">.0←</button>
-              <button title="减少小数位数" aria-label="减少小数位数" @click="changeDecimals(-1)">→.0</button>
+              <button title="货币格式" aria-label="货币格式" @click="format({ fmt: 'currency' })"><ExcelRibbonIcon name="currency" /></button
+              ><button title="百分比格式" aria-label="百分比格式" @click="format({ fmt: 'percent', decimals: 0 })"><ExcelRibbonIcon name="percent" /></button
+              ><button title="千位分隔数值" aria-label="千位分隔数值" @click="format({ fmt: 'number' })"><ExcelRibbonIcon name="thousands" /></button>
+              <button title="增加小数位数" aria-label="增加小数位数" @click="changeDecimals(1)"><ExcelRibbonIcon name="decimals-increase" /></button>
+              <button title="减少小数位数" aria-label="减少小数位数" @click="changeDecimals(-1)"><ExcelRibbonIcon name="decimals-decrease" /></button>
             </div>
           </div>
           <small>数字</small>
         </div>
         <div class="ribbon-group">
-          <div class="group-controls stack">
-            <button @click="autoSum">∑ 自动求和</button><button @click="openFind">查找与替换</button
-            ><button @click="sortSelection(false)">升序排列</button>
+          <div class="group-controls stack two-column-tools">
+            <button @click="autoSum"><ExcelRibbonIcon name="sum" /> 自动求和</button><button @click="openFind"><ExcelRibbonIcon name="search" /> 查找与替换</button
+            ><button @click="sortSelection(false)"><ExcelRibbonIcon name="sort-asc" /> 升序排列</button>
+            <button @click="openRuleDialog('conditional')"><ExcelRibbonIcon name="conditional-format" /> 条件格式</button>
           </div>
           <small>编辑</small>
         </div>
         <div class="ribbon-group">
           <div class="group-controls stack">
-            <button title="向下填充 Ctrl+D" @click="fillSelection('down')">向下填充</button>
-            <button title="向右填充 Ctrl+R" @click="fillSelection('right')">向右填充</button>
+            <button title="向下填充 Ctrl+D" @click="fillSelection('down')"><ExcelRibbonIcon name="fill-down" /> 向下填充</button>
+            <button title="向右填充 Ctrl+R" @click="fillSelection('right')"><ExcelRibbonIcon name="fill-right" /> 向右填充</button>
           </div>
           <small>填充</small>
         </div>
         <div class="ribbon-group">
           <div class="group-controls stack">
-            <button :disabled="visibleSheets.length <= 1" @click="hideSheet">隐藏工作表</button>
-            <button :disabled="!hiddenSheets.length" @click="openUnhide">取消隐藏</button>
+            <button :disabled="visibleSheets.length <= 1" @click="hideSheet"><ExcelRibbonIcon name="hide-sheet" /> 隐藏工作表</button>
+            <button :disabled="!hiddenSheets.length" @click="openUnhide"><ExcelRibbonIcon name="show-sheet" /> 取消隐藏</button>
           </div>
           <small>工作表</small>
         </div>
@@ -189,56 +203,90 @@
         <div class="ribbon-group">
           <div class="group-controls">
             <button class="large-tool" @click="insertDimension('row', false)">
-              <span class="large-symbol">⊞</span>插入行</button
+              <ExcelRibbonIcon name="insert-row" /> 插入行</button
             ><button class="large-tool" @click="insertDimension('col', false)">
-              <span class="large-symbol">⊞</span>插入列</button
+              <ExcelRibbonIcon name="insert-column" /> 插入列</button
             ><button class="large-tool" @click="insertDimension('row', true)">
-              <span class="large-symbol">⊟</span>删除行</button
+              <ExcelRibbonIcon name="delete-row" /> 删除行</button
             ><button class="large-tool" @click="insertDimension('col', true)">
-              <span class="large-symbol">⊟</span>删除列
+              <ExcelRibbonIcon name="delete-column" /> 删除列
             </button>
           </div>
           <small>单元格</small>
         </div>
         <div class="ribbon-group">
           <div class="group-controls">
-            <button class="large-tool" @click="applyTable">
-              <span class="large-symbol">▦</span>套用表格样式</button
+            <button class="large-tool" @click="openCreateTable" title="创建表格 Ctrl+T">
+              <ExcelRibbonIcon name="table" /> 创建表格</button
             ><button class="large-tool" @click="mergeSelection">
-              <span class="large-symbol">▤</span>合并单元格
+              <ExcelRibbonIcon name="merge" /> 合并单元格
             </button>
           </div>
           <small>表格</small>
         </div>
         <div class="ribbon-group">
           <div class="group-controls">
-            <button class="large-tool" @click="addSheet"><span class="large-symbol">⊕</span>工作表</button
+            <button class="large-tool" @click="addSheet"><ExcelRibbonIcon name="new-sheet" /> 工作表</button
             ><button class="large-tool" @click="duplicateSheet">
-              <span class="large-symbol">▱</span>复制工作表
+              <ExcelRibbonIcon name="duplicate-sheet" /> 复制工作表
             </button>
           </div>
           <small>工作表</small>
         </div>
         <div class="ribbon-group">
           <div class="group-controls stack">
-            <button title="插入或编辑超链接 Ctrl+K" @click="openLinkDialog">链接</button>
-            <button :disabled="!currentCell.link" @click="removeLink">删除链接</button>
+            <button title="插入或编辑超链接 Ctrl+K" @click="openLinkDialog"><ExcelRibbonIcon name="link" /> 链接</button>
+            <button :disabled="!currentCell.link" @click="removeLink"><ExcelRibbonIcon name="unlink" /> 删除链接</button>
           </div>
           <small>链接</small>
+        </div>
+        <div class="ribbon-group">
+          <div class="group-controls">
+            <button class="large-tool" @click="openChart"><ExcelRibbonIcon name="chart" /> 插入图表</button>
+            <button class="large-tool" :disabled="!!activeSheet.pivot" @click="openPivot()">
+              <ExcelRibbonIcon name="pivot" /> 数据透视表
+            </button>
+          </div>
+          <small>图表与汇总</small>
+        </div>
+      </template>
+      <template v-else-if="tab === 'table' && currentTable">
+        <div class="ribbon-group">
+          <div class="group-controls">
+            <label class="table-name">表格名称
+              <input aria-label="表格名称" :value="currentTable.name" @change="changeTableName($event)" />
+            </label>
+            <button @click="setRange(currentTable.r, currentTable.c, currentTable.er, currentTable.ec)"><ExcelRibbonIcon name="select-table" /> 选择表格</button>
+            <button @click="removeTable"><ExcelRibbonIcon name="convert-range" /> 转换为区域</button>
+          </div>
+        </div>
+        <div class="ribbon-group">
+          <div class="group-controls stack">
+            <label><input type="checkbox" :checked="currentTable.rowStripes !== false" @change="toggleTableStripes" />镶边行</label>
+            <label><input type="checkbox" :checked="!!currentTable.totalsRow" @change="toggleTableTotals" />汇总行</label>
+            <label v-if="currentTable.totalsRow">本列汇总
+              <select :value="currentTable.fields[selectedCol - currentTable.c]?.total || ''" @change="changeTableTotal($event)">
+                <option value="">无</option>
+                <option value="sum">求和</option>
+                <option value="average">平均值</option>
+                <option value="count">计数</option>
+              </select>
+            </label>
+          </div>
         </div>
       </template>
       <template v-else-if="tab === 'formulas'">
         <div class="ribbon-group">
           <div class="group-controls">
-            <button class="large-tool" @click="autoSum"><span class="large-symbol">∑</span>自动求和</button>
+            <button class="large-tool" @click="autoSum"><ExcelRibbonIcon name="sum" /> 自动求和</button>
             <div class="stack">
-              <button v-for="name in ['SUM', 'AVERAGE', 'COUNT']" :key="name" @click="insertFunction(name)">
-                {{ name === 'SUM' ? '求和' : name === 'AVERAGE' ? '平均值' : '计数' }}
+              <button v-for="tool in functionTools.basic" :key="tool.fn" @click="insertFunction(tool.fn)">
+                <ExcelRibbonIcon :name="tool.icon" /> {{ tool.label }}
               </button>
             </div>
             <div class="stack">
-              <button v-for="name in ['MIN', 'MAX', 'IF']" :key="name" @click="insertFunction(name)">
-                {{ name === 'MIN' ? '最小值' : name === 'MAX' ? '最大值' : '条件判断' }}
+              <button v-for="tool in functionTools.other" :key="tool.fn" @click="insertFunction(tool.fn)">
+                <ExcelRibbonIcon :name="tool.icon" /> {{ tool.label }}
               </button>
             </div>
           </div>
@@ -247,15 +295,15 @@
         <div class="ribbon-group">
           <div class="group-controls stack">
             <label><input v-model="showFormulas" type="checkbox" />显示公式</label
-            ><button @click="formulaHelp = !formulaHelp">
-              {{ formulaHelp ? '收起函数说明' : '函数说明' }}
+            ><button :aria-expanded="formulaHelp" @click="formulaHelp = !formulaHelp">
+              <ExcelRibbonIcon name="help" /> {{ formulaHelp ? '收起函数说明' : '函数说明' }}
             </button>
           </div>
           <small>公式审核</small>
         </div>
         <p v-if="formulaHelp" class="function-help">
           支持
-          SUM、AVERAGE、MIN、MAX、COUNT、COUNTA、COUNTBLANK、COUNTIF、SUMIF、AVERAGEIF、COUNTIFS、SUMIFS、AVERAGEIFS、VLOOKUP、HLOOKUP、INDEX、MATCH、DATE、DATEVALUE、TIME、TIMEVALUE、HOUR、MINUTE、SECOND、YEAR、MONTH、DAY、EDATE、EOMONTH、IF、IFERROR、HYPERLINK、ROUND、ABS、AND、OR、NOT、LEN、TEXT、CONCAT、UPPER、LOWER、TRIM、CLEAN、EXACT、LEFT、RIGHT、MID、FIND、SEARCH、REPLACE、SUBSTITUTE。<br />示例：=SUMIF(A1:A5,"华东",B1:B5)　=IF(B2&gt;=60,"及格","待改进")　='Sheet
+          SUM、AVERAGE、MIN、MAX、COUNT、COUNTA、COUNTBLANK、COUNTIF、SUMIF、AVERAGEIF、COUNTIFS、SUMIFS、AVERAGEIFS、VLOOKUP、HLOOKUP、XLOOKUP、INDEX、MATCH、FILTER、UNIQUE、SORT、LET、DATE、DATEVALUE、TIME、TIMEVALUE、HOUR、MINUTE、SECOND、YEAR、MONTH、DAY、EDATE、EOMONTH、IF、IFERROR、HYPERLINK、ROUND、ABS、AND、OR、NOT、LEN、TEXT、CONCAT、UPPER、LOWER、TRIM、CLEAN、EXACT、LEFT、RIGHT、MID、FIND、SEARCH、REPLACE、SUBSTITUTE。<br />示例：=SUMIF(A1:A5,"华东",B1:B5)　=IF(B2&gt;=60,"及格","待改进")　='Sheet
           2'!A1
         </p>
       </template>
@@ -263,18 +311,20 @@
         <div class="ribbon-group">
           <div class="group-controls">
             <button class="large-tool" @click="sortSelection(false)">
-              <span class="large-symbol">A↓</span>升序</button
+              <ExcelRibbonIcon name="sort-asc" /> 升序</button
             ><button class="large-tool" @click="sortSelection(true)">
-              <span class="large-symbol">Z↓</span>降序</button
+              <ExcelRibbonIcon name="sort-desc" /> 降序</button>
+            <button class="large-tool" @click="openCustomSort">
+              <ExcelRibbonIcon name="sort" /> 自定义排序</button>
             ><button
               class="large-tool"
               :class="{ pressed: activeSheet.autoFilter }"
               :aria-pressed="!!activeSheet.autoFilter"
               @click="toggleFilter"
             >
-              <span class="large-symbol" aria-hidden="true">▽</span>筛选</button
-            ><button class="large-tool" :disabled="!Object.keys(activeSheet.autoFilter?.columns || {}).length" @click="clearFilters">
-              <span class="large-symbol" aria-hidden="true">×</span>清除筛选
+              <ExcelRibbonIcon name="filter" /> 筛选</button
+            ><button class="large-tool" :disabled="!sheetHasFilters" @click="clearFilters">
+              <ExcelRibbonIcon name="clear-filter" /> 清除筛选
             </button>
           </div>
           <small>排序与筛选</small>
@@ -288,9 +338,12 @@
         <div class="ribbon-group">
           <div class="group-controls">
             <button class="large-tool" @click="removeDuplicates">
-              <span class="large-symbol">≠</span>删除重复行</button
+              <ExcelRibbonIcon name="remove-duplicates" /> 删除重复行</button
             ><button class="large-tool" @click="openFind">
-              <span class="large-symbol">⌕</span>查找与替换
+              <ExcelRibbonIcon name="search" /> 查找与替换
+            </button>
+            <button class="large-tool" @click="openRuleDialog('validation')">
+              <ExcelRibbonIcon name="validation" /> 数据验证
             </button>
           </div>
           <small>数据工具</small>
@@ -298,9 +351,9 @@
         <div class="ribbon-group">
           <div class="group-controls">
             <button class="large-tool" @click="importRef?.click()">
-              <span class="large-symbol">↓</span>导入文件</button
+              <ExcelRibbonIcon name="import" /> 导入文件</button
             ><button class="large-tool" @click="download('csv')">
-              <span class="large-symbol">↑</span>导出 CSV
+              <ExcelRibbonIcon name="export" /> 导出 CSV
             </button>
           </div>
           <small>导入与导出</small>
@@ -316,27 +369,25 @@
         </div>
         <div class="ribbon-group">
           <div class="group-controls stack">
-            <button v-if="frozenRows || frozenCols" @click="freezePanes(0, 0)">取消冻结窗格</button>
-            <button v-else :disabled="!selectedRow && !selectedCol" @click="freezePanes(selectedRow, selectedCol)">冻结窗格</button>
-            <button @click="freezePanes(1, 0)">冻结首行</button>
-            <button @click="freezePanes(0, 1)">冻结首列</button>
+            <button v-if="frozenRows || frozenCols" @click="freezePanes(0, 0)"><ExcelRibbonIcon name="unfreeze" /> 取消冻结窗格</button>
+            <button v-else :disabled="!selectedRow && !selectedCol" @click="freezePanes(selectedRow, selectedCol)"><ExcelRibbonIcon name="freeze" /> 冻结窗格</button>
+            <button @click="freezePanes(1, 0)"><ExcelRibbonIcon name="freeze-row" /> 冻结首行</button>
+            <button @click="freezePanes(0, 1)"><ExcelRibbonIcon name="freeze-column" /> 冻结首列</button>
           </div>
           <small>窗口</small>
         </div>
         <div class="ribbon-group">
           <div class="group-controls stack">
-            <button @click="zoom = 100">100%</button><button @click="askSize('width')">设置列宽</button
-            ><button @click="askSize('height')">设置行高</button>
+            <button @click="zoom = 100"><ExcelRibbonIcon name="zoom" /> 100%</button><button @click="askSize('width')"><ExcelRibbonIcon name="column-width" /> 设置列宽</button
+            ><button @click="askSize('height')"><ExcelRibbonIcon name="row-height" /> 设置行高</button>
           </div>
           <small>单元格大小</small>
         </div>
         <div class="ribbon-group">
           <div class="group-controls stack">
-            <button @click="rowCount = Math.min(10000, rowCount + 100)">增加 100 行</button
-            ><button @click="colCount = Math.min(256, colCount + 10)">增加 10 列</button
-            ><button @click="printSheet">打印</button>
+            <button @click="printSettingsOpen = true"><ExcelRibbonIcon name="page-settings" /> 页面设置</button> <button @click="printSheet"><ExcelRibbonIcon name="print" /> 打印</button>
           </div>
-          <small>工作区</small>
+          <small>打印</small>
         </div>
       </template>
     </section>
@@ -347,7 +398,7 @@
         ><button v-if="!office.standalone" @click="importRef?.click()">从本机导入</button><button @click="saveFile()">保存</button
         ><button @click="saveFile(true)">另存为</button><button v-if="!office.standalone" @click="download('xlsx')">下载 .xlsx</button
         ><button @click="download('csv')">下载 .csv</button
-        ><button v-if="!office.standalone" @click="download('vtxls')">下载 .vtxls</button><button @click="printSheet">打印</button>
+        ><button v-if="!office.standalone" @click="download('vtxls')">下载 .vtxls</button><button @click="printSettingsOpen = true">页面设置</button> <button @click="printSheet">打印</button>
       </div>
       <div class="file-details">
         <h1>{{ documentName || '新建工作簿' }}</h1>
@@ -358,7 +409,7 @@
       </div>
     </section>
     <template v-else>
-      <div class="formula-bar">
+      <div v-if="!activeSheet.pivot" class="formula-bar">
         <input
           v-model="nameBox"
           class="name-box"
@@ -366,9 +417,9 @@
           @keydown.enter.prevent="goToAddress"
           @blur="nameBox = selectionAddress"
         /><span class="formula-divider"></span
-        ><button title="取消编辑" aria-label="取消编辑" @pointerdown.prevent="cancelEdit">×</button
-        ><button title="确认输入" aria-label="确认输入" @click="commitFormula">✓</button
-        ><span class="fx-symbol">ƒx</span
+        ><button title="取消编辑" aria-label="取消编辑" @pointerdown.prevent @click="cancelEdit"><ExcelRibbonIcon name="cancel" /></button
+        ><button title="确认输入" aria-label="确认输入" @pointerdown.prevent @click="commitFormula(); focusGrid()"><ExcelRibbonIcon name="confirm" /></button
+        ><span class="fx-symbol" aria-hidden="true"><ExcelRibbonIcon name="formula" /></span
         ><input
           ref="formulaRef"
           v-model="formulaValue"
@@ -390,110 +441,104 @@
       <div v-if="notice" class="inline-notice" role="status">
         {{ notice }}<button aria-label="关闭提示" @click="notice = ''">×</button>
       </div>
-      <div
+      <ExcelPivotSheet v-if="pivotView" :view="pivotView" :selected="activeSheet.pivot?.selected"
+        @edit="openPivot(activeSheet.pivot)" @filter="setPivotSelection" />
+      <div v-else
         ref="gridContainer"
         class="grid-container"
         :class="{ 'hide-grid': !gridLines }"
+        @scroll.passive="readGridScroll"
+        @wheel="onGridWheel"
         @pointerup="selecting = false"
         @pointerleave="selecting = false"
       >
-        <table
-          class="grid-table"
-          :style="{ zoom: `${zoom}%` }"
-          aria-label="电子表格"
-          role="grid"
-          :aria-rowcount="rowCount"
-          :aria-colcount="colCount"
-        >
-          <colgroup>
-            <col style="width: 44px" />
-            <col v-for="c in colList" :key="c" :style="{ width: `${columnWidth(c)}px` }" />
-          </colgroup>
-          <thead>
-            <tr>
-              <th class="corner-header" title="全选" @click="selectAll">◢</th>
-              <th
-                v-for="c in colList"
-                :key="c"
-                class="col-header"
-                :data-frozen-col="c < frozenCols ? c : undefined"
-                :style="frozenPosition(-1, c)"
-                :class="{ highlight: c >= range.c && c <= range.ec }"
-                @click="selectColumn(c, $event.shiftKey)"
-              >
-                {{ colName(c)
-                }}<span
-                  class="resize-handle"
-                  title="拖动调整列宽"
-                  @pointerdown.stop.prevent="startResize($event, c)"
-                ></span>
-              </th>
-            </tr>
-          </thead>
-          <tbody v-for="block in rowBlocks" :key="block.rows[0]" :data-first-row="block.rows[0]">
-            <tr v-if="!renderBlock(block.rows)" aria-hidden="true">
-              <td :colspan="colCount + 1" :style="{ height: block.height + 'px', padding: 0, border: 0 }"></td>
-            </tr>
-            <template v-else><tr
-              v-for="r in block.rows"
-              :key="r"
-              :data-frozen-row="r < frozenRows ? r : undefined"
-              :style="{ height: `${activeSheet.heights?.[r] || 27}px` }"
-            >
-              <th
-                class="row-header"
-                :style="frozenPosition(r, -1)"
-                :class="{ highlight: r >= range.r && r <= range.er }"
-                @click="selectRow(r, $event.shiftKey)"
-              >
-                {{ r + 1 }}
-              </th>
-              <template v-for="c in colList" :key="c"
-                ><td
-                  v-if="!hiddenMerged(r, c)"
-                  :data-address="address(r, c)"
-                  class="cell"
-                  :class="{
-                    selected: selectedRow === r && selectedCol === c,
-                    'in-range': inRange(r, c),
-                    'error-cell': isError(r, c),
-                  }"
-                  :data-frozen-col="c < frozenCols ? c : undefined"
-                  :style="[cellStyle(r, c), frozenPosition(r, c)]"
-                  :rowspan="mergeAt(r, c)?.er !== undefined ? mergeAt(r, c)!.er - r + 1 : 1"
-                  :colspan="mergeAt(r, c)?.ec !== undefined ? mergeAt(r, c)!.ec - c + 1 : 1"
-                  role="gridcell"
-                  :aria-selected="inRange(r, c)"
-                  @pointerdown.prevent="selectCell(r, c, $event.shiftKey)"
-                  @pointerenter="extendSelection(r, c)"
-                  @dblclick="startEdit(r, c)"
+        <div class="grid-plane" :style="boxStyle(0, 0, scrollProjection.x.total, scrollProjection.y.total)">
+          <div class="grid-window" :style="{ width: viewport.width + 'px', height: viewport.height + 'px' }">
+            <div class="grid-table" :style="{ zoom: zoom + '%', width: logicalWidth + 'px', height: logicalHeight + 'px' }"
+              aria-label="电子表格" role="grid" :aria-rowcount="rowCount" :aria-colcount="colCount">
+              <div class="corner-header" role="button" aria-label="全选" title="全选" @click="selectAll">◢</div>
+              <div v-for="band in columnBands" :key="'column-' + band.frozen" class="grid-pane" role="row"
+                :style="boxStyle(band.start, 0, band.length, columnHeaderHeight)">
+                <div v-for="c in band.visible" :key="c" class="col-header" role="columnheader" :aria-colindex="c + 1"
+                  :style="boxStyle(columnAxis.offset(c) - band.contentOffset, 0, columnAxis.offset(c + 1) - columnAxis.offset(c), columnHeaderHeight)"
+                  :class="{ highlight: c >= range.c && c <= range.ec }"
+                  @click="selectColumn(c, $event.shiftKey)">
+                  {{ colName(c) }}<span class="resize-handle" title="拖动调整列宽"
+                    @pointerdown.stop.prevent="startResize($event, c)"></span>
+                </div>
+              </div>
+              <div v-for="band in rowBands" :key="'row-' + band.frozen" class="grid-pane"
+                :style="boxStyle(0, band.start, rowHeaderWidth, band.length)">
+                <div v-for="r in band.visible" :key="r" class="row-header" role="rowheader" :aria-rowindex="r + 1"
+                  :style="boxStyle(0, rowAxis.offset(r) - band.contentOffset, rowHeaderWidth, rowAxis.offset(r + 1) - rowAxis.offset(r))"
+                  :class="{ highlight: r >= range.r && r <= range.er }"
+                  @click="selectRow(r, $event.shiftKey)">{{ r + 1 }}</div>
+              </div>
+              <div v-for="pane in gridPanes" :key="pane.key" class="grid-pane"
+                :class="{ 'frozen-rows': pane.y.frozen, 'frozen-columns': pane.x.frozen }"
+                :style="boxStyle(pane.x.start, pane.y.start, pane.x.length, pane.y.length)">
+                <div v-for="group in pane.rows" :key="group.row" class="grid-row" role="row" :aria-rowindex="group.row + 1">
+                  <div v-for="{ r, c, left, top, width, height, merge, primary } in group.cells" :key="c"
+                    :data-address="primary ? address(r, c) : undefined"
+                    :data-grid-anchor="primary ? undefined : address(r, c)"
+                    class="cell"
+                    :class="[tableCellClass(r, c), {
+                      selected: selectedRow === r && selectedCol === c,
+                      'in-range': inRange(r, c),
+                      'error-cell': isError(r, c),
+                      'fill-preview': fillPreview && includesCell(fillPreview, r, c),
+                    }]"
+                    :style="[cellStyle(r, c), boxStyle(left, top, width, height)]"
+                    :aria-rowindex="r + 1"
+                    :aria-colindex="c + 1"
+                    :aria-rowspan="merge ? merge.er - merge.r + 1 : undefined"
+                    :aria-colspan="merge ? merge.ec - merge.c + 1 : undefined"
+                    :role="primary ? 'gridcell' : 'presentation'"
+                    :aria-selected="inRange(r, c)"
+                    @pointerdown.prevent="selectCell(r, c, $event.shiftKey)"
+                    @pointerenter="extendSelection(r, c)"
+                    @dblclick="startEdit(r, c)"
                 >
-                  <input
-                    v-if="editRow === r && editCol === c"
-                    ref="cellEditorRef"
-                    v-model="editValue"
-                    class="cell-editor"
-                    aria-label="编辑单元格"
-                    @pointerdown.stop
-                    @blur="commitEdit"
-                    @keydown="onEditKey"
-                  /><span v-else class="cell-display">
-                    <a v-if="!showFormulas && cellLink(r, c)" :href="linkHref(r, c)" target="_blank" rel="noopener noreferrer"
-                      :title="cellLink(r, c)?.tooltip || linkAddress(cellLink(r, c)!)"
-                      @click="followLink($event, r, c)" @keydown.enter.stop>{{ displayValue(r, c) }}</a>
-                    <template v-else>{{ displayValue(r, c) }}</template>
-                  </span>
-                  <button v-if="r === activeSheet.autoFilter?.r && c >= activeSheet.autoFilter.c && c <= activeSheet.autoFilter.ec"
-                    class="filter-arrow" :class="{ active: activeSheet.autoFilter.columns[c] }"
-                    :aria-label="`筛选 ${colName(c)} 列`" aria-haspopup="dialog" @pointerdown.stop @dblclick.stop
-                    @click.stop="openFilter(c, $event.currentTarget as HTMLElement)">{{ activeSheet.autoFilter.columns[c] ? '▼' : '▾' }}</button>
-                </td></template
-              >
-            </tr>
-            </template>
-          </tbody>
-        </table>
+                  <template v-if="primary">
+                    <input
+                      v-if="editRow === r && editCol === c"
+                      v-model="editValue"
+                      class="cell-editor"
+                      aria-label="编辑单元格"
+                      @pointerdown.stop
+                      @blur="commitEdit"
+                      @keydown="onEditKey"
+                    /><span v-else class="cell-display">
+                      <a v-if="!showFormulas && cellLink(r, c)" :href="linkHref(r, c)" target="_blank" rel="noopener noreferrer"
+                        :title="cellLink(r, c)?.tooltip || linkAddress(cellLink(r, c)!)"
+                        @click="followLink($event, r, c)" @keydown.enter.stop>{{ displayValue(r, c) }}</a>
+                      <template v-else>{{ displayValue(r, c) }}</template>
+                    </span>
+                    <select v-if="r === selectedRow && c === selectedCol && currentOptions.length && editRow < 0"
+                      class="validation-dropdown" value="" aria-label="选择单元格值" title="选择单元格值"
+                      @pointerdown.stop @dblclick.stop @keydown.stop @change="chooseValidationValue">
+                      <option value="" disabled>▾</option>
+                      <option v-for="(option, index) in currentOptions" :key="option" :value="index + 1">{{ option }}</option>
+                    </select>
+                    <button v-if="filterMarker(r, c)" type="button" class="filter-arrow" :class="{ active: filterMarker(r, c) === '▼' }"
+                      :aria-label="`筛选 ${colName(c)} 列`" aria-haspopup="dialog" @pointerdown.stop @dblclick.stop
+                      @keydown.enter.stop @keydown.space.stop
+                      @click.stop="openFilter(r, c, $event.currentTarget as HTMLElement)">{{ filterMarker(r, c) }}</button>
+                    <button v-if="r === range.er && c === range.ec && editRow < 0" type="button" class="fill-handle"
+                      title="拖动填充序列" aria-label="填充柄" tabindex="-1" @pointerdown.stop.prevent="startFillDrag"
+                      @dblclick.stop />
+                  </template>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
+      <section v-if="chartViews.length" class="sheet-charts" aria-label="工作表图表">
+        <ExcelChart v-for="({ chart, data }, index) in chartViews" :key="index" :chart="chart" :data="data"
+          :editable="!xlsxSource?.preserveStructure" @remove="removeChart(index)" />
+      </section>
       <div class="sheet-bar">
         <button
           title="上一张工作表"
@@ -552,8 +597,18 @@
       hidden
       @change="importFile"
     />
+    <ExcelChartDialog v-if="chartDialog" :range="chartDialog" @insert="insertChart" @cancel="closeChart" />
     <ExcelFilterMenu v-if="filterMenu" :title="filterMenu.title" :anchor="filterMenu.anchor" :choices="filterMenu.choices"
       :selected="filterMenu.selected" :numeric-column="filterMenu.numericColumn" @apply="applyFilter" @close="closeFilter" />
+    <ExcelPivotDialog v-if="pivotDialog" :source="pivotDialog.label" :fields="pivotDialog.fields"
+      :model="pivotDialog.pivot" @apply="applyPivot" @close="closePivot" />
+    <ExcelPrintDialog v-if="printSettingsOpen" :settings="activeSheet.print" :selected-area="selectionAddress"
+      @apply="setPrintSettings" @close="closePrintSettings" />
+    <ExcelSortDialog v-if="sortDialog" :columns="sortDialog.columns" :initially-selected="sortDialog.selected"
+      :has-headers="hasHeaders" @apply="applyCustomSort" @close="closeCustomSort" />
+    <ExcelRulesDialog v-if="ruleDialog" :kind="ruleDialog.kind" :area="ruleDialog.area"
+      :validation="ruleDialog.validation" :conditional="ruleDialog.conditional" :valid-source="source => !!listRange(source)"
+      @validation="saveValidation" @conditional="saveConditionalRule" @remove="removeRule" @close="closeRuleDialog" />
     <div v-if="dialog" class="modal-backdrop" @keydown.esc.stop="closeDialog">
       <form
         class="office-dialog"
@@ -587,6 +642,9 @@
               :placeholder="dialog.kind === 'link' ? 'https://… 或 #Sheet1!A1' : undefined"
               required /></label
           ><label v-if="dialog.kind === 'find'">替换为<input v-model="replaceValue" /></label>
+          <label v-if="dialog.kind === 'table'" class="table-header-choice">
+            <input v-model="createTableHasHeaders" type="checkbox" />选区首行为标题
+          </label>
           <template v-if="dialog.kind === 'link'">
             <label>显示文字<input v-model="dialog.text" :disabled="!linkTextEditable" /></label>
             <label>屏幕提示<input v-model="dialog.tooltip" /></label>
@@ -620,7 +678,20 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import ExcelFilterMenu from './office/ExcelFilterMenu.vue';
-import { filterArea, filterRows, type ColumnFilter } from './office/excelFilter';
+import ExcelChart from './office/ExcelChart.vue';
+import ExcelChartDialog from './office/ExcelChartDialog.vue';
+import { chartData, type ExcelChart as ChartDefinition } from './office/excelCharts';
+import ExcelPivotDialog from './office/ExcelPivotDialog.vue';
+import ExcelPivotSheet from './office/ExcelPivotSheet.vue';
+import { calculatePivot, pivotFieldNames, type PivotFields, type PivotTable } from './office/excelPivot';
+import ExcelPrintDialog from './office/ExcelPrintDialog.vue';
+import type { PrintSettings } from './office/excelPrintXml';
+import { MAX_COLUMNS, MAX_ROWS, MAX_OPERATION_CELLS } from './office/excelLimits';
+import ExcelSortDialog from './office/ExcelSortDialog.vue';
+import ExcelRulesDialog from './office/ExcelRulesDialog.vue';
+import { compareNumber, includesCell, literalOptions, type CellValidation, type ConditionalRule } from './office/excelRules';
+import { canEvaluateFilter, filterArea, filterRows, sheetFilterRows, tableFilter, type ColumnFilter } from './office/excelFilter';
+import ExcelRibbonIcon from './office/ExcelRibbonIcon.vue';
 import OfficeTitlebar from './office/OfficeTitlebar.vue';
 import { saveOfficeDownload, useOfficeFiles } from './office/officeFiles';
 import {
@@ -630,6 +701,7 @@ import {
   externalLink,
   linkAddress,
   type CellLink,
+  type Merge,
   numericInput,
   CellData,
   colName,
@@ -648,15 +720,23 @@ import {
 } from './office/excelModel';
 import { temporalEditValue } from './office/excelDates';
 import { adjustFormatDecimals, decimalPlaces, maxDecimals, numberFormatCode, numberFormatColor, readNumberStyle, renderFormatCode, scaleDecimal } from './office/excelNumberFormats';
+import { fillSeries } from './office/excelFill';
+import {
+  columnHeaderHeight, createGridAxis, gridBands, paneRows, projectScroll, revealGridIndex, rowHeaderWidth,
+} from './office/excelGrid';
 import { copyRange, readCopiedRange } from './office/excelClipboard';
 import { adjustFormulaForEdit, resizeSpan } from './office/excelStructure';
-import { decodeDataText, exportXlsx, importXlsx } from './office/excelWorkbook';
+import {
+  fillTableColumn, nextTableName, parseTableArea, rangesOverlap, refreshTableHeaders, renameTable, renameTableFields,
+  replaceTableReferences, resizeTables, tableAt,
+  tableDataEnd, tableDataStart, tableFieldReference, tableNameValid, type ExcelTable, type TableField,
+} from './office/excelTables';
+import { decodeDataText, exportXlsx, getXlsxSource, importXlsx, type XlsxSource } from './office/excelWorkbook';
 
 const appRef = ref<HTMLElement>(),
   gridContainer = ref<HTMLElement>(),
   formulaRef = ref<HTMLInputElement>(),
   importRef = ref<HTMLInputElement>(),
-  cellEditorRef = ref<HTMLInputElement[]>(),
   dialogInputRef = ref<HTMLInputElement>();
 const tabs = [
   { id: 'file', label: '文件' },
@@ -667,10 +747,22 @@ const tabs = [
   { id: 'view', label: '视图' },
 ];
 const alignments = [
-  { id: 'left' as const, label: '左对齐', path: 'M3 4h14M3 8h9M3 12h14M3 16h9' },
-  { id: 'center' as const, label: '居中', path: 'M3 4h14M6 8h8M3 12h14M6 16h8' },
-  { id: 'right' as const, label: '右对齐', path: 'M3 4h14M8 8h9M3 12h14M8 16h9' },
-];
+  { id: 'left', label: '左对齐', icon: 'align-left' },
+  { id: 'center', label: '居中', icon: 'align-center' },
+  { id: 'right', label: '右对齐', icon: 'align-right' },
+] as const;
+const functionTools = {
+  basic: [
+    { fn: 'SUM', label: '求和', icon: 'sum' },
+    { fn: 'AVERAGE', label: '平均值', icon: 'average' },
+    { fn: 'COUNT', label: '计数', icon: 'count' },
+  ],
+  other: [
+    { fn: 'MIN', label: '最小值', icon: 'min' },
+    { fn: 'MAX', label: '最大值', icon: 'max' },
+    { fn: 'IF', label: '条件判断', icon: 'if' },
+  ],
+} as const;
 const tab = ref('home'),
   wb = reactive<Workbook>({ compatibility: { setVersion: 2 }, sheets: [{ name: 'Sheet1', cells: {} }] }),
   sheetIdx = ref(0);
@@ -688,6 +780,13 @@ const documentName = ref('新建工作簿'),
   notice = ref(''),
   importWarning = ref('');
 const office = useOfficeFiles();
+let xlsxSource: XlsxSource | undefined;
+let xlsxStructureEdited = false;
+function allowStructureEdit() {
+  if (!xlsxSource?.preserveStructure) return true;
+  notice.value = '此文件包含需要保留的 Excel 对象，当前可编辑单元格内容和格式。行列或工作表结构请在 Excel 中调整。';
+  return false;
+}
 const { win } = office;
 const anchorRow = ref(0),
   anchorCol = ref(0),
@@ -696,17 +795,21 @@ const anchorRow = ref(0),
   endRow = ref(0),
   endCol = ref(0),
   selecting = ref(false);
-const rowCount = ref(100),
-  colCount = ref(26),
-  editRow = ref(-1),
+const rowCount = MAX_ROWS, colCount = MAX_COLUMNS;
+const editRow = ref(-1),
   editCol = ref(-1),
   editValue = ref('');
+const currentTable = computed(() => tableAt(activeSheet.value, selectedRow.value, selectedCol.value));
+const visibleTabs = computed(() => currentTable.value ? [...tabs, { id: 'table', label: '表格设计' }] : tabs);
+watch(currentTable, table => { if (!table && tab.value === 'table') tab.value = 'home'; });
 const formulaValue = ref(''),
   formulaFocused = ref(false),
   nameBox = ref('A1'),
   formulaHelp = ref(false),
   hasHeaders = ref(true);
-const filterMenu = ref<{ col: number; title: string; anchor: DOMRect; choices: string[]; numericColumn: boolean; selected?: ColumnFilter }>();
+const filterMenu = ref<{ col: number; table?: ExcelTable; title: string; anchor: DOMRect; choices: string[]; numericColumn: boolean; selected?: ColumnFilter }>();
+const sheetHasFilters = computed(() => Object.keys(activeSheet.value.autoFilter?.columns || {}).length > 0 ||
+  activeSheet.value.tables?.some(table => Object.keys(table.filterColumns || {}).length > 0));
 const filterValue = (r: number, c: number) => evaluator.value.formatted(sheetIdx.value, r, c);
 const gridLines = computed({
   get: () => activeSheet.value.showGridLines !== false,
@@ -725,14 +828,6 @@ const frozenCols = computed(() => activeSheet.value.frozenCols || 0);
 function freezePanes(rows: number, cols: number) {
   activeSheet.value.frozenRows = rows || undefined;
   activeSheet.value.frozenCols = cols || undefined;
-}
-function frozenPosition(row: number, col: number) {
-  const top = row >= 0 && row < frozenRows.value;
-  const left = col >= 0 && col < frozenCols.value;
-  if (top || left) return {
-    top: top ? `var(--frozen-row-${row})` : undefined,
-    left: left ? `var(--frozen-col-${col})` : undefined,
-  };
 }
 const undoStack = ref<string[]>([]),
   redoStack = ref<string[]>([]);
@@ -766,85 +861,233 @@ const currentCell = computed(
 const currentMerge = computed(() =>
   (activeSheet.value.merges || []).find((m) => m.r === selectedRow.value && m.c === selectedCol.value)
 );
-const colList = computed(() => Array.from({ length: colCount.value }, (_, i) => i));
+const ruleDialog = ref<{ kind: 'validation' | 'conditional'; area: Merge; validation?: CellValidation; conditional?: ConditionalRule }>();
+const currentValidation = computed(() => validationAt(selectedRow.value, selectedCol.value));
+const currentOptions = computed(() => {
+  const rule = currentValidation.value;
+  return rule?.kind === 'list' && rule.showDropdown !== false ? validationOptions(rule) || [] : [];
+});
+function validationAt(r: number, c: number) {
+  return activeSheet.value.validations?.find(rule => includesCell(rule, r, c));
+}
+function listRange(source: string) {
+  const input = source.replace(/^=/, '');
+  const split = input.lastIndexOf('!');
+  const sheet = split < 0 ? sheetIdx.value : wb.sheets.findIndex(s =>
+    s.name.toLowerCase() === input.slice(0, split).replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase());
+  const [left, right = left, extra] = input.slice(split + 1).split(':');
+  const start = parseAddress(left), end = parseAddress(right);
+  if (sheet < 0 || extra !== undefined || !start || !end || (start.r !== end.r && start.c !== end.c)) return;
+  return { sheet, r: Math.min(start.r, end.r), c: Math.min(start.c, end.c), er: Math.max(start.r, end.r), ec: Math.max(start.c, end.c) };
+}
+function validationOptions(rule: CellValidation, read = evaluator.value) {
+  const literal = literalOptions(rule.source);
+  if (literal) return [...new Set(literal.filter(Boolean))];
+  const ref = listRange(rule.source);
+  if (!ref) return;
+  const options = new Set<string>();
+  const add = (row: number, col: number) => {
+    const value = read.formatted(ref.sheet, row, col);
+    if (value && !read.isError(ref.sheet, row, col)) options.add(value);
+  };
+  const size = ref.er - ref.r + ref.ec - ref.c + 1;
+  if (size <= MAX_OPERATION_CELLS) {
+    for (let row = ref.r; row <= ref.er; row++) for (let col = ref.c; col <= ref.ec; col++) add(row, col);
+  } else {
+    const coordinates = new Set(Object.keys(wb.sheets[ref.sheet].cells));
+    for (const spill of read.spills(ref.sheet).values()) {
+      const r = Math.max(spill.r, ref.r), c = Math.max(spill.c, ref.c);
+      const er = Math.min(spill.er, ref.er), ec = Math.min(spill.ec, ref.ec);
+      for (let row = r; row <= er; row++) for (let col = c; col <= ec; col++) coordinates.add(cellKey(row, col));
+    }
+    const present = [...coordinates].map(key => key.split(',').map(Number))
+      .filter(([r, c]) => includesCell(ref, r, c)).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    for (const [r, c] of present) add(r, c);
+  }
+  return [...options];
+}
+function allowedInput(rule: CellValidation, value: string | number | boolean, read: ReturnType<typeof makeEvaluator>, formatted: string) {
+  if (value === '') return rule.allowBlank !== false || rule.warningOnly;
+  if (rule.warningOnly) return true;
+  if (rule.kind === 'list') {
+    const options = validationOptions(rule, read);
+    return !options || options.some(option => [String(value).toLowerCase(), formatted.toLowerCase()].includes(option.toLowerCase()));
+  }
+  return typeof value === 'number' && (rule.kind !== 'whole' || Number.isInteger(value)) &&
+    compareNumber(value, 'between', Number(rule.source), Number(rule.max));
+}
+function validateInputs(changes: Record<string, CellData | undefined>) {
+  const rules = activeSheet.value.validations;
+  if (!rules?.length) return true;
+  const affected = Object.keys(changes).flatMap(key => {
+    const [r, c] = key.split(',').map(Number), rule = validationAt(r, c);
+    return rule ? [{ r, c, rule }] : [];
+  });
+  if (!affected.length) return true;
+  const cells = { ...activeSheet.value.cells };
+  for (const [key, cell] of Object.entries(changes)) {
+    if (cell) cells[key] = cell;
+    else delete cells[key];
+  }
+  const read = makeEvaluator({ ...wb, sheets: wb.sheets.map((sheet, index) => index === sheetIdx.value ? { ...sheet, cells } : sheet) });
+  const failure = affected.find(({ r, c, rule }) => !allowedInput(rule, read(sheetIdx.value, r, c), read, read.formatted(sheetIdx.value, r, c)));
+  if (!failure) return true;
+  const label = address(failure.r, failure.c);
+  notice.value = failure.rule.kind === 'list' ? `${label} 必须填写下拉列表中的值。` :
+    `${label} 必须填写 ${failure.rule.source} 到 ${failure.rule.max} 之间的${failure.rule.kind === 'whole' ? '整数' : '数值'}。`;
+  return false;
+}
+function canEditTableHeaders(area: Merge) {
+  if (!xlsxSource?.preserveStructure) return true;
+  if (!activeSheet.value.tables?.some(table => table.headerRow !== false &&
+      table.r >= area.r && table.r <= area.er && table.c <= area.ec && table.ec >= area.c)) return true;
+  notice.value = '此文件的表格标题需要在 Excel 中修改。';
+  return false;
+}
+function writeInput(r: number, c: number, value: string, listChoice = false) {
+  const key = cellKey(r, c);
+  const previous = activeSheet.value.cells[key];
+  const cell = cellFromInput(previous, value, wb.date1904);
+  if (listChoice && (cell.v !== value || isFormulaCell(cell))) {
+    cell.v = value;
+    cell.type = 'text';
+  }
+  if (!canEditTableHeaders({ r, c, er: r, ec: c }) || spillChild(r, c) || !validateInputs({ [key]: cell })) return false;
+  history();
+  activeSheet.value.cells[key] = cell;
+  updateTablesAfterEdit({ r, c, er: r, ec: c }, true);
+  return true;
+}
+function chooseValidationValue(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const option = currentOptions.value[Number(select.value) - 1];
+  if (option !== undefined) writeInput(selectedRow.value, selectedCol.value, option, true);
+  select.value = '';
+  syncFormula();
+  focusGrid();
+}
+function openRuleDialog(kind: 'validation' | 'conditional') {
+  commitEdit();
+  const { r, c, er, ec } = range.value;
+  const sameArea = (rule: Merge) => r === rule.r && c === rule.c && er === rule.er && ec === rule.ec;
+  const validation = kind === 'validation' ? (r === er && c === ec ? validationAt(r, c) :
+    activeSheet.value.validations?.find(sameArea)) : undefined;
+  const conditional = kind === 'conditional' ? activeSheet.value.conditionalRules?.find(rule =>
+    r === er && c === ec ? includesCell(rule, r, c) : sameArea(rule)) : undefined;
+  const existing = validation || conditional;
+  ruleDialog.value = { kind, area: existing ? { r: existing.r, c: existing.c, er: existing.er, ec: existing.ec } : { r, c, er, ec },
+    validation, conditional };
+}
+function closeRuleDialog() {
+  ruleDialog.value = undefined;
+  focusGrid();
+}
+function removeRule() {
+  const dialog = ruleDialog.value;
+  if (dialog) mutate(() => {
+    if (dialog.validation) activeSheet.value.validations = activeSheet.value.validations?.filter(rule => rule !== dialog.validation);
+    if (dialog.conditional) activeSheet.value.conditionalRules = activeSheet.value.conditionalRules?.filter(rule => rule !== dialog.conditional);
+  });
+  closeRuleDialog();
+}
+function saveValidation(rule: CellValidation) {
+  mutate(() => {
+    const prior = activeSheet.value.validations || [];
+    activeSheet.value.validations = [rule, ...prior.flatMap(existing => cutValidationOverlap(existing, rule))];
+  });
+  closeRuleDialog();
+}
+function cutValidationOverlap(old: CellValidation, next: Merge): CellValidation[] {
+  const top = Math.max(old.r, next.r), left = Math.max(old.c, next.c);
+  const bottom = Math.min(old.er, next.er), right = Math.min(old.ec, next.ec);
+  if (top > bottom || left > right) return [old];
+  return [
+    { ...old, er: top - 1 }, { ...old, r: bottom + 1 },
+    { ...old, r: top, er: bottom, ec: left - 1 }, { ...old, r: top, er: bottom, c: right + 1 },
+  ].filter(rule => rule.r <= rule.er && rule.c <= rule.ec);
+}
+function saveConditionalRule(rule: ConditionalRule) {
+  mutate(() => {
+    const prior = activeSheet.value.conditionalRules || [];
+    activeSheet.value.conditionalRules = [rule, ...prior.filter(item => item !== ruleDialog.value?.conditional)];
+  });
+  closeRuleDialog();
+}
 const hiddenRows = computed(() => {
-  const hidden = filterRows(activeSheet.value.autoFilter, evaluator.value, sheetIdx.value);
+  const hidden = sheetFilterRows(activeSheet.value, evaluator.value, sheetIdx.value);
   for (const row of activeSheet.value.hiddenRows || []) hidden.add(row);
   return hidden;
 });
-const rowList = computed(() => Array.from({ length: rowCount.value }, (_, r) => r).filter(r => !hiddenRows.value.has(r)));
-// Distant saved cells can require thousands of rows. Keep their scroll space without mounting every cell.
-const virtualRows = computed(() => rowList.value.length * colCount.value > 30000);
-const visibleBlocks = ref(new Set<number>());
-const rowBlocks = computed(() => {
-  const rows = rowList.value;
-  if (!virtualRows.value) return [{ rows, height: 0 }];
-  const blocks: { rows: number[]; height: number }[] = [];
-  const merges = [...(activeSheet.value.merges || [])].sort((a, b) => a.r - b.r);
-  let start = 0, height = 0, merge = 0, mergeEnd = -1;
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    height += activeSheet.value.heights?.[r] || 27;
-    while (merge < merges.length && merges[merge].r <= r) mergeEnd = Math.max(mergeEnd, merges[merge++].er);
-    if (i + 1 === rows.length || (i - start >= 23 && r >= mergeEnd && r + 1 >= frozenRows.value)) {
-      blocks.push({ rows: rows.slice(start, i + 1), height });
-      start = i + 1;
-      height = 0;
-    }
-  }
-  return blocks;
+const viewport = ref({ width: 0, height: 0 }), gridScroll = ref({ x: 0, y: 0 });
+const scale = computed(() => zoom.value / 100);
+const logicalWidth = computed(() => viewport.value.width / scale.value);
+const logicalHeight = computed(() => viewport.value.height / scale.value);
+const rowAxis = computed(() => createGridAxis(rowCount, 27, activeSheet.value.heights, hiddenRows.value));
+const columnAxis = computed(() => createGridAxis(colCount, 100, activeSheet.value.widths));
+const scrollProjection = computed(() => ({
+  x: projectScroll(columnAxis.value, viewport.value.width, rowHeaderWidth, scale.value),
+  y: projectScroll(rowAxis.value, viewport.value.height, columnHeaderHeight, scale.value),
+}));
+const columnBands = computed(() => gridBands(columnAxis.value, frozenCols.value,
+  scrollProjection.value.x.logical(gridScroll.value.x), logicalWidth.value, rowHeaderWidth));
+const rowBands = computed(() => gridBands(rowAxis.value, frozenRows.value,
+  scrollProjection.value.y.logical(gridScroll.value.y), logicalHeight.value, columnHeaderHeight));
+const gridPanes = computed(() => {
+  const shownMerges = new Set<Merge>();
+  return rowBands.value.flatMap(y => columnBands.value.map(x => ({
+    key: String(y.frozen) + '/' + x.frozen, y, x,
+    rows: paneRows(rowAxis.value, columnAxis.value, y, x, activeSheet.value.merges || []).map(({ row, cells }) => ({
+      row, cells: cells.map(cell => {
+        const primary = !cell.merge || !shownMerges.has(cell.merge);
+        if (cell.merge) shownMerges.add(cell.merge);
+        return { ...cell, primary };
+      }),
+    })),
+  })));
 });
-function renderBlock(rows: number[]) {
-  return !virtualRows.value || rows[0] < frozenRows.value || visibleBlocks.value.has(rows[0]) ||
-    (rows[0] <= selectedRow.value && selectedRow.value <= rows[rows.length - 1]) ||
-    (rows[0] <= endRow.value && endRow.value <= rows[rows.length - 1]);
-}
-watch([gridContainer, rowBlocks], (_, __, onCleanup) => {
-  const root = gridContainer.value;
-  if (!root || !virtualRows.value) return;
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      const first = Number((entry.target as HTMLElement).dataset.firstRow);
-      if (entry.isIntersecting) visibleBlocks.value.add(first);
-      else visibleBlocks.value.delete(first);
-    }
-  }, { root, rootMargin: '250px 0px' });
-  root.querySelectorAll('tbody[data-first-row]').forEach(body => observer.observe(body));
-  onCleanup(() => { observer.disconnect(); visibleBlocks.value.clear(); });
-}, { flush: 'post' });
-// Use rendered sizes so wrapped text, merged cells, filters and resized columns all share the same offsets.
-watch([gridContainer, frozenRows, frozenCols, rowList, colCount, zoom], (_, __, onCleanup) => {
+const boxStyle = (left: number, top: number, width: number, height: number) => ({
+  left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px',
+});
+function readGridScroll() {
   const grid = gridContainer.value;
-  const head = grid?.querySelector('thead');
-  if (!grid || !head || (!frozenRows.value && !frozenCols.value)) return;
-  const rows = Array.from(grid.querySelectorAll<HTMLElement>('tr[data-frozen-row]'));
-  const cols = Array.from(head.querySelectorAll<HTMLElement>('.col-header[data-frozen-col]'));
-  const corner = head.querySelector<HTMLElement>('.corner-header')!;
+  if (grid) gridScroll.value = { x: grid.scrollLeft, y: grid.scrollTop };
+}
+watch(gridContainer, (grid, _, onCleanup) => {
+  if (!grid) return;
   const measure = () => {
-    const scale = zoom.value / 100;
-    let top = head.getBoundingClientRect().height / scale;
-    for (const row of rows) {
-      grid.style.setProperty('--frozen-row-' + row.dataset.frozenRow, top + 'px');
-      top += row.getBoundingClientRect().height / scale;
-    }
-    let left = corner.getBoundingClientRect().width / scale;
-    for (const col of cols) {
-      grid.style.setProperty('--frozen-col-' + col.dataset.frozenCol, left + 'px');
-      left += col.getBoundingClientRect().width / scale;
-    }
-    grid.style.scrollPaddingTop = top * scale + 'px';
-    grid.style.scrollPaddingLeft = left * scale + 'px';
+    viewport.value = { width: grid.clientWidth, height: grid.clientHeight };
+    readGridScroll();
   };
   const observer = new ResizeObserver(measure);
-  for (const element of [head, corner, ...rows, ...cols]) observer.observe(element);
+  observer.observe(grid);
   measure();
-  onCleanup(() => {
-    observer.disconnect();
-    grid.style.scrollPaddingTop = grid.style.scrollPaddingLeft = '';
-    for (const row of rows) grid.style.removeProperty('--frozen-row-' + row.dataset.frozenRow);
-    for (const col of cols) grid.style.removeProperty('--frozen-col-' + col.dataset.frozenCol);
-  });
+  nextTick(() => revealCell(selectedRow.value, selectedCol.value));
+  onCleanup(() => observer.disconnect());
 }, { flush: 'post' });
+function onGridWheel(event: WheelEvent) {
+  const grid = gridContainer.value, { x, y } = scrollProjection.value;
+  if (!grid || (!x.compressed && !y.compressed) || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  const horizontal = event.shiftKey && !event.deltaX;
+  const deltaX = horizontal ? event.deltaY : event.deltaX, deltaY = horizontal ? 0 : event.deltaY;
+  const factorX = event.deltaMode === 2 ? logicalWidth.value : event.deltaMode === 1 ? 40 : 1 / scale.value;
+  const factorY = event.deltaMode === 2 ? logicalHeight.value : event.deltaMode === 1 ? 27 : 1 / scale.value;
+  // The thumb tracks the whole sheet. Wheel and trackpad input still scroll by actual screen distance.
+  grid.scrollLeft = x.physical(x.logical(grid.scrollLeft) + deltaX * factorX);
+  grid.scrollTop = y.physical(y.logical(grid.scrollTop) + deltaY * factorY);
+  readGridScroll();
+}
+function revealCell(row: number, col: number) {
+  const grid = gridContainer.value;
+  if (!grid || !viewport.value.width || !viewport.value.height) return;
+  const { x, y } = scrollProjection.value;
+  grid.scrollLeft = x.physical(revealGridIndex(columnAxis.value, col, frozenCols.value,
+    x.logical(grid.scrollLeft), logicalWidth.value, rowHeaderWidth));
+  grid.scrollTop = y.physical(revealGridIndex(rowAxis.value, row, frozenRows.value,
+    y.logical(grid.scrollTop), logicalHeight.value, columnHeaderHeight));
+  readGridScroll();
+}
+watch([selectedRow, selectedCol], ([row, col]) => revealCell(row, col), { flush: 'post' });
 const populatedCells = computed(() =>
   wb.sheets.reduce((sum, sheet) => sum + Object.keys(sheet.cells).length, 0)
 );
@@ -879,6 +1122,8 @@ function cellStyle(r: number, c: number): Record<string, string> {
   const cell = activeSheet.value.cells[cellKey(r, c)] || { v: '' };
   const value = evaluator.value(sheetIdx.value, r, c);
   const type = typeof value;
+  const conditional = type === 'number' ? activeSheet.value.conditionalRules?.find(rule =>
+    includesCell(rule, r, c) && compareNumber(value as number, rule.comparison, rule.value, rule.max)) : undefined;
   return {
     fontFamily: cell.ff || 'Calibri, 等线, sans-serif',
     fontSize: `${cell.fs || 11}pt`,
@@ -886,7 +1131,7 @@ function cellStyle(r: number, c: number): Record<string, string> {
     fontStyle: cell.i ? 'italic' : 'normal',
     textDecoration: cell.u ? 'underline' : 'none',
     textAlign: cell.a || (type === 'number' ? 'right' : type === 'boolean' ? 'center' : 'left'),
-    backgroundColor: cell.bg || '',
+    backgroundColor: conditional?.fill || cell.bg || '',
     color: (!isError(r, c) && numberFormatColor(cell, value)) || cell.fc || '',
     whiteSpace: cell.wrap ? 'pre-wrap' : 'nowrap',
     boxShadow: cell.border ? 'inset 0 0 0 .5px #808080' : '',
@@ -906,8 +1151,11 @@ function syncFormula() {
   nameBox.value = selectionAddress.value;
 }
 watch([selectionAddress, () => editableValue(currentCell.value)], syncFormula, { immediate: true });
+function historySnapshot() {
+  return JSON.stringify({ book: workbookForSave(), xlsxStructureEdited });
+}
 function history() {
-  undoStack.value.push(JSON.stringify(workbookForSave()));
+  undoStack.value.push(historySnapshot());
   if (undoStack.value.length > 40) undoStack.value.shift();
   redoStack.value = [];
 }
@@ -921,17 +1169,19 @@ function undo() {
   commitEdit();
   const data = undoStack.value.pop();
   if (!data) return;
-  redoStack.value.push(JSON.stringify(workbookForSave()));
+  redoStack.value.push(historySnapshot());
   restore(data);
 }
 function redo() {
   const data = redoStack.value.pop();
   if (!data) return;
-  undoStack.value.push(JSON.stringify(workbookForSave()));
+  undoStack.value.push(historySnapshot());
   restore(data);
 }
 function restore(data: string) {
-  const book: Workbook = JSON.parse(data);
+  const state: { book: Workbook; xlsxStructureEdited: boolean } = JSON.parse(data);
+  const { book } = state;
+  xlsxStructureEdited = state.xlsxStructureEdited;
   wb.sheets = book.sheets;
   wb.compatibility = book.compatibility;
   wb.date1904 = book.date1904;
@@ -960,11 +1210,18 @@ function workbookForSave(): Workbook {
     ),
   };
 }
+function operationFits(area: Merge, action: string) {
+  const cells = (area.er - area.r + 1) * (area.ec - area.c + 1);
+  if (cells <= MAX_OPERATION_CELLS) return true;
+  notice.value = `${action}一次最多处理 ${MAX_OPERATION_CELLS.toLocaleString('zh-CN')} 个单元格，请缩小区域。`;
+  return false;
+}
 function eachSelected(fn: (r: number, c: number) => void) {
   const { r, c, er, ec } = range.value;
   for (let row = r; row <= er; row++) for (let col = c; col <= ec; col++) fn(row, col);
 }
 function format(data: Partial<CellData>) {
+  if (activeSheet.value.pivot || !operationFits(range.value, '设置格式')) return;
   mutate(() =>
     eachSelected((r, c) => {
       const key = cellKey(r, c);
@@ -980,6 +1237,7 @@ function format(data: Partial<CellData>) {
   focusGrid();
 }
 function changeDecimals(delta: number) {
+  if (activeSheet.value.pivot || !operationFits(range.value, '调整小数位')) return;
   mutate(() => eachSelected((r, c) => {
     const key = cellKey(r, c);
     const cell = activeSheet.value.cells[key] ?? { v: '' };
@@ -1006,18 +1264,23 @@ function changeDecimals(delta: number) {
   focusGrid();
 }
 function clearValues() {
-  const hidden = hiddenRows.value;
-  mutate(() =>
-    eachSelected((r, c) => {
-      if (hidden.has(r)) return;
-      const cell = activeSheet.value.cells[cellKey(r, c)];
-      if (cell) {
-        cell.v = '';
-        delete cell.type;
-        delete cell.link;
-      }
-    })
-  );
+  if (activeSheet.value.pivot) return;
+  if (!canEditTableHeaders(range.value)) return;
+  const hidden = hiddenRows.value, sheet = activeSheet.value;
+  const selected = { ...range.value };
+  const cells = Object.entries(sheet.cells).filter(([key, cell]) => {
+    if (!cell.v && !cell.type && !cell.link) return false;
+    const [r, c] = key.split(',').map(Number);
+    return !hidden.has(r) && includesCell(selected, r, c);
+  });
+  if (cells.length) mutate(() => {
+    for (const [, cell] of cells) {
+      cell.v = '';
+      delete cell.type;
+      delete cell.link;
+    }
+    updateTablesAfterEdit(selected);
+  });
   focusGrid();
 }
 function selectCell(r: number, c: number, extend = false) {
@@ -1039,80 +1302,95 @@ function extendSelection(r: number, c: number) {
 }
 function selectRow(r: number, extend = false) {
   commitEdit();
-  setRange(extend ? selectedRow.value : r, 0, r, colCount.value - 1);
+  const start = extend ? selectedRow.value : r;
+  setRange(start, 0, r, colCount - 1);
   focusGrid();
 }
 function selectColumn(c: number, extend = false) {
   commitEdit();
-  setRange(0, extend ? selectedCol.value : c, rowCount.value - 1, c);
+  const start = extend ? selectedCol.value : c;
+  setRange(0, start, rowCount - 1, c, Math.min(rowCount - 1, rowAxis.value.atRank(0)), start);
   focusGrid();
 }
 function selectAll() {
-  setRange(0, 0, rowCount.value - 1, colCount.value - 1);
+  setRange(0, 0, rowCount - 1, colCount - 1, selectedRow.value, selectedCol.value);
   focusGrid();
 }
+function mergedAt(row: number, col: number) {
+  return activeSheet.value.merges?.find(merge => row >= merge.r && row <= merge.er && col >= merge.c && col <= merge.ec);
+}
 function move(dr: number, dc: number, extend = false) {
-  const current = extend ? endRow.value : selectedRow.value;
-  let row = Math.min(9999, Math.max(0, current + dr));
-  if (dr) {
-    while (row >= 0 && row < 10000 && hiddenRows.value.has(row)) row += dr;
-    if (row < 0 || row >= 10000) row = current;
-  }
-  const col = Math.min(255, Math.max(0, (extend ? endCol.value : selectedCol.value) + dc));
+  const currentRow = extend ? endRow.value : selectedRow.value, currentCol = extend ? endCol.value : selectedCol.value;
+  const merge = mergedAt(currentRow, currentCol);
+  let row = currentRow, col = currentCol;
+  if (dr) row = rowAxis.value.next(dr > 0 ? merge?.er ?? row : merge?.r ?? row, dr);
+  if (dc) col = (dc > 0 ? merge?.ec ?? col : merge?.c ?? col) + dc;
+  if (row < 0 || row >= rowCount || col < 0 || col >= colCount) return;
   moveTo(row, col, extend);
 }
 function moveTo(row: number, col: number, extend: boolean) {
-  rowCount.value = Math.max(rowCount.value, row + 1);
-  colCount.value = Math.max(colCount.value, col + 1);
-  setRange(extend ? selectedRow.value : row, extend ? selectedCol.value : col, row, col);
-  nextTick(() =>
-    gridContainer.value
-      ?.querySelector(`[data-address="${address(row, col)}"]`)
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  );
+  if (hiddenRows.value.has(row)) {
+    const next = rowAxis.value.next(row, 1);
+    row = next < rowCount ? next : Math.max(0, rowAxis.value.next(row, -1));
+  }
+  const merge = mergedAt(row, col);
+  const r = extend ? row : merge?.r ?? row, c = extend ? col : merge?.c ?? col;
+  setRange(extend ? selectedRow.value : r, extend ? selectedCol.value : c, r, c);
+  if (r !== row || c !== col) nextTick(() => revealCell(row, col));
+  else revealCell(row, col);
 }
 function moveToDataEdge(dr: number, dc: number, extend: boolean) {
-  // Search the displayed grid so filtered-out rows are never a navigation target.
-  const rows = rowList.value;
-  let ri = rows.indexOf(extend ? endRow.value : selectedRow.value);
-  let col = extend ? endCol.value : selectedCol.value;
-  if (ri < 0) return;
-  const inside = (r: number, c: number) => r >= 0 && r < rows.length && c >= 0 && c < colCount.value;
-  const filled = (r: number, c: number) => !!activeSheet.value.cells[cellKey(rows[r], c)]?.v;
-  if (!inside(ri + dr, col + dc)) return;
-  const contiguous = filled(ri, col) && filled(ri + dr, col + dc);
-  ri += dr;
-  col += dc;
-  while (inside(ri + dr, col + dc)) {
-    if (contiguous ? !filled(ri + dr, col + dc) : filled(ri, col)) break;
-    ri += dr;
-    col += dc;
+  const row = extend ? endRow.value : selectedRow.value, col = extend ? endCol.value : selectedCol.value;
+  const axis = dr ? rowAxis.value : columnAxis.value;
+  const origin = axis.rank(dr ? row : col), direction = dr || dc, next = origin + direction;
+  if (next < 0 || next >= axis.visibleCount) return;
+  const occupied = new Set<number>();
+  for (const [key, cell] of Object.entries(activeSheet.value.cells)) {
+    if (isBlankCell(cell)) continue;
+    const [r, c] = key.split(',').map(Number);
+    if ((dr ? c !== col : r !== row) || hiddenRows.value.has(r)) continue;
+    occupied.add(axis.rank(dr ? r : c));
   }
-  moveTo(rows[ri], col, extend);
+  let target = next;
+  if (occupied.has(origin) && occupied.has(next)) {
+    while (occupied.has(target + direction)) target += direction;
+  } else {
+    target = direction > 0 ? axis.visibleCount - 1 : 0;
+    for (const position of occupied) {
+      if (direction > 0 && position > origin) target = Math.min(target, position);
+      if (direction < 0 && position < origin) target = Math.max(target, position);
+    }
+  }
+  const coordinate = axis.atRank(target);
+  moveTo(dr ? coordinate : row, dc ? coordinate : col, extend);
 }
 function goToAddress() {
   const refs = nameBox.value.split(':').map(parseAddress);
-  if (!refs[0] || (refs.length > 1 && !refs[1])) {
+  if (!refs[0] || (refs.length > 1 && !refs[1]) || refs.length > 2) {
     notice.value = '请输入有效地址，例如 A1 或 A1:C10';
     syncFormula();
     return;
   }
-  setRange(refs[0].r, refs[0].c, refs[1]?.r, refs[1]?.c);
-  rowCount.value = Math.max(rowCount.value, range.value.er + 1);
-  colCount.value = Math.max(colCount.value, range.value.ec + 1);
+  const { r, c } = refs[0];
+  const merge = refs.length === 1 ? mergedAt(r, c) : undefined;
+  setRange(merge?.r ?? r, merge?.c ?? c, refs[1]?.r, refs[1]?.c);
   focusGrid();
-  nextTick(() =>
-    gridContainer.value
-      ?.querySelector(`[data-address="${address(selectedRow.value, selectedCol.value)}"]`)
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  );
+  nextTick(() => revealCell(r, c));
+}
+function spillChild(r: number, c: number) {
+  const owner = evaluator.value.spillOwner(sheetIdx.value, r, c);
+  if (!owner || (owner.r === r && owner.c === c)) return false;
+  notice.value = `请编辑 ${address(owner.r, owner.c)} 中的数组公式。`;
+  return true;
 }
 function startEdit(r: number, c: number, initial?: string) {
+  if (!canEditTableHeaders({ r, c, er: r, ec: c }) || spillChild(r, c)) return;
   if (r !== selectedRow.value || c !== selectedCol.value) selectCell(r, c);
   selecting.value = false;
   editRow.value = r;
   editCol.value = c;
   editValue.value = initial ?? editableValue(activeSheet.value.cells[cellKey(r, c)]);
+  revealCell(r, c);
   nextTick(() => {
     const input = gridContainer.value?.querySelector('.cell-editor') as HTMLInputElement;
     input?.focus();
@@ -1122,10 +1400,8 @@ function startEdit(r: number, c: number, initial?: string) {
 function commitEdit() {
   if (editRow.value < 0) return;
   const key = cellKey(editRow.value, editCol.value);
-  if (editableValue(activeSheet.value.cells[key]) !== editValue.value) {
-    history();
-    activeSheet.value.cells[key] = cellFromInput(activeSheet.value.cells[key], editValue.value, wb.date1904);
-  }
+  if (editableValue(activeSheet.value.cells[key]) !== editValue.value)
+    writeInput(editRow.value, editCol.value, editValue.value);
   editRow.value = editCol.value = -1;
   syncFormula();
 }
@@ -1136,10 +1412,8 @@ function cancelEdit() {
   focusGrid();
 }
 function commitFormula() {
-  if (formulaFocused.value && formulaValue.value !== editableValue(currentCell.value)) {
-    history();
-    activeSheet.value.cells[cellKey(selectedRow.value, selectedCol.value)] = cellFromInput(currentCell.value, formulaValue.value, wb.date1904);
-  }
+  if (formulaFocused.value && formulaValue.value !== editableValue(currentCell.value))
+    writeInput(selectedRow.value, selectedCol.value, formulaValue.value);
   formulaFocused.value = false;
   syncFormula();
 }
@@ -1150,19 +1424,35 @@ function advanceCell(byColumn: boolean, backwards: boolean) {
     move(byColumn ? 0 : direction, byColumn ? direction : 0);
     return;
   }
-  const rows = rowList.value.filter(row => row >= r && row <= er);
-  const width = ec - c + 1, height = rows.length, total = width * height;
-  const row = rows.indexOf(selectedRow.value), col = selectedCol.value - c;
+  const axis = rowAxis.value, first = axis.rank(r), height = axis.rank(er + 1) - first;
+  const width = ec - c + 1, total = width * height;
+  if (!total) return;
+  const row = axis.rank(selectedRow.value) - first, col = selectedCol.value - c;
   const current = byColumn ? row * width + col : col * height + row;
   for (let step = 1; step <= total; step++) {
     const index = (current + direction * step + total) % total;
-    const nextR = rows[byColumn ? Math.floor(index / width) : index % height];
+    const nextR = axis.atRank(first + (byColumn ? Math.floor(index / width) : index % height));
     const nextC = c + (byColumn ? index % width : Math.floor(index / height));
-    if (hiddenMerged(nextR, nextC)) continue;
+    const merge = mergedAt(nextR, nextC);
+    if (merge && (merge.r !== nextR || merge.c !== nextC)) {
+      if (byColumn) {
+        const coversColumns = merge.c <= c && merge.ec >= ec;
+        const skippedRows = coversColumns ? (direction > 0
+          ? axis.rank(Math.min(er, merge.er) + 1) - axis.rank(nextR + 1)
+          : axis.rank(nextR) - axis.rank(Math.max(r, merge.r))) : 0;
+        step += skippedRows * width + (direction > 0 ? Math.min(ec, merge.ec) - nextC : nextC - Math.max(c, merge.c));
+      } else {
+        const coversRows = merge.r <= r && merge.er >= er;
+        const skippedCols = coversRows ? (direction > 0 ? Math.min(ec, merge.ec) - nextC : nextC - Math.max(c, merge.c)) : 0;
+        step += skippedCols * height + (direction > 0
+          ? axis.rank(Math.min(er, merge.er) + 1) - axis.rank(nextR + 1)
+          : axis.rank(nextR) - axis.rank(Math.max(r, merge.r)));
+      }
+      continue;
+    }
     selectedRow.value = nextR;
     selectedCol.value = nextC;
-    nextTick(() => gridContainer.value?.querySelector(`[data-address="${address(nextR, nextC)}"]`)
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    revealCell(nextR, nextC);
     break;
   }
 }
@@ -1185,12 +1475,21 @@ function isTextTarget(target: EventTarget | null) {
     (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
   );
 }
+function canCutSelection() {
+  if (!allowStructureEdit()) return false;
+  if ([...evaluator.value.spills(sheetIdx.value).values()].some(spill => rangesOverlap(spill, range.value))) {
+    notice.value = '剪切区域含有数组公式。';
+    return false;
+  }
+  return true;
+}
 function selectionClipboard(cut: boolean) {
   commitEdit();
   return copyRange(activeSheet.value, sheetIdx.value, range.value, evaluator.value, cut, hiddenRows.value);
 }
 function writeCopyEvent(e: ClipboardEvent, cut = false) {
   if (isTextTarget(e.target) || !e.clipboardData) return;
+  if (!operationFits(range.value, cut ? '剪切' : '复制') || (cut && !canCutSelection())) { e.preventDefault(); return; }
   const { text, html } = selectionClipboard(cut);
   e.clipboardData.setData('text/plain', text);
   e.clipboardData.setData('text/html', html);
@@ -1203,6 +1502,7 @@ function onPaste(e: ClipboardEvent) {
   pasteCells(e.clipboardData.getData('text/plain'), e.clipboardData.getData('text/html'));
 }
 async function copySelection(cut = false) {
+  if (!operationFits(range.value, cut ? '剪切' : '复制') || (cut && !canCutSelection())) return;
   try {
     if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
       appRef.value?.focus();
@@ -1241,7 +1541,79 @@ async function pasteClipboard(valuesOnly = false) {
   }
   focusGrid();
 }
+const fillPreview = ref<Merge>();
+let fillCleanup: (() => void) | undefined;
+function startFillDrag(event: PointerEvent) {
+  if (event.button !== 0) return;
+  commitEdit();
+  const original = { ...range.value }, sheet = activeSheet.value;
+  let vertical = true;
+  const moveHandle = (pointer: PointerEvent) => {
+    const target = document.elementFromPoint(pointer.clientX, pointer.clientY)?.closest<HTMLElement>('[data-address], [data-grid-anchor]');
+    const coord = target && gridContainer.value?.contains(target) && parseAddress(target.dataset.address || target.dataset.gridAnchor || '');
+    if (!coord) return;
+    const rowDistance = Math.max(original.r - coord.r, coord.r - original.er, 0);
+    const colDistance = Math.max(original.c - coord.c, coord.c - original.ec, 0);
+    if (!rowDistance && !colDistance) {
+      fillPreview.value = undefined;
+      return;
+    }
+    vertical = rowDistance >= colDistance;
+    fillPreview.value = vertical
+      ? { ...original, r: Math.min(original.r, coord.r), er: Math.max(original.er, coord.r) }
+      : { ...original, c: Math.min(original.c, coord.c), ec: Math.max(original.ec, coord.c) };
+  };
+  const cleanup = () => {
+    window.removeEventListener('pointermove', moveHandle);
+    window.removeEventListener('pointerup', finish);
+    window.removeEventListener('pointercancel', cleanup);
+    fillPreview.value = undefined;
+    fillCleanup = undefined;
+  };
+  const finish = () => {
+    const area = fillPreview.value;
+    cleanup();
+    if (!area || sheet !== activeSheet.value || !operationFits(area, '拖动填充') || !canEditTableHeaders(area)) return;
+    if (sheet.merges?.some(merge => merge.r <= area.er && merge.er >= area.r && merge.c <= area.ec && merge.ec >= area.c)) {
+      notice.value = '填充区域含有合并单元格。';
+      return;
+    }
+    const changes: Record<string, CellData | undefined> = {};
+    const length = vertical ? original.er - original.r + 1 : original.ec - original.c + 1;
+    const renderer = new Map<number, ReturnType<typeof fillSeries>>();
+    for (let row = area.r; row <= area.er; row++) {
+      if (hiddenRows.value.has(row)) continue;
+      for (let col = area.c; col <= area.ec; col++) {
+        if (includesCell(original, row, col)) continue;
+        if (spillChild(row, col)) return;
+        const line = vertical ? col : row;
+        let series = renderer.get(line);
+        if (!series) {
+          const source = (offset: number) => sheet.cells[cellKey(vertical ? original.r + offset : line, vertical ? line : original.c + offset)];
+          series = fillSeries(source, length, vertical);
+          renderer.set(line, series);
+        }
+        changes[cellKey(row, col)] = series(vertical ? row - original.r : col - original.c);
+      }
+    }
+    if (!validateInputs(changes)) return;
+    mutate(() => {
+      for (const [key, cell] of Object.entries(changes)) {
+        if (cell) sheet.cells[key] = cell;
+        else delete sheet.cells[key];
+      }
+      updateTablesAfterEdit(area);
+    });
+    setRange(area.r, area.c, area.er, area.ec);
+    focusGrid();
+  };
+  fillCleanup = cleanup;
+  window.addEventListener('pointermove', moveHandle);
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', cleanup);
+}
 function fillSelection(direction: 'down' | 'right') {
+  if (activeSheet.value.pivot || !operationFits(range.value, '填充') || !canEditTableHeaders(range.value)) return;
   const { r, c, er, ec } = range.value;
   const down = direction === 'down';
   // A one-row or one-column selection takes its source from just outside the selection.
@@ -1270,6 +1642,7 @@ function fillSelection(direction: 'down' | 'right') {
   focusGrid();
 }
 function pasteCells(text: string, html: string, valuesOnly = false) {
+  if (activeSheet.value.pivot) return;
   const clip = readCopiedRange(html);
   if (!clip && !text) return;
   commitEdit();
@@ -1283,47 +1656,61 @@ function pasteCells(text: string, html: string, valuesOnly = false) {
     notice.value = '请选择一个起始单元格，或与复制区域大小匹配的选区';
     return;
   }
-  if (r + destHeight > 10000 || c + destWidth > 256) {
-    notice.value = '粘贴内容超出 10000 行、256 列限制';
+  if (r + destHeight > MAX_ROWS || c + destWidth > MAX_COLUMNS) {
+    notice.value = '粘贴内容超出工作表范围（最后一个单元格为 XFD1048576）。';
     return;
   }
-  const cells = activeSheet.value.cells;
-  mutate(() => {
-    for (let dy = 0; dy < destHeight; dy++) {
-      for (let dx = 0; dx < destWidth; dx++) {
-        const y = dy % height, x = dx % width;
-        const key = cellKey(r + dy, c + dx);
-        const previous = cells[key];
-        if (clip) {
-          const entry = clip.cells[cellKey(y, x)];
-          if (valuesOnly) {
-            const value = entry?.result ?? entry?.source;
-            if (previous || value) cells[key] = { ...previous, v: value?.v ?? '', type: value?.type };
-          } else if (entry) {
-            cells[key] = clip.cut ? { ...entry.source } : copyCell(entry.source, r + dy - (clip.sourceRows?.[y] ?? clip.r + y), c + dx - clip.c - x);
-          } else delete cells[key];
-        } else {
-          const value = rows[y][x] ?? '';
-          cells[key] = valuesOnly && value.startsWith('=') ? { ...previous, v: value, type: 'text' }
-            : cellFromInput(previous, value, wb.date1904);
-        }
+  const newArea = { r, c, er: r + destHeight - 1, ec: c + destWidth - 1 };
+  if (!operationFits(newArea, '粘贴')) return;
+  const cells = activeSheet.value.cells, changes: Record<string, CellData | undefined> = {};
+  for (let dy = 0; dy < destHeight; dy++) {
+    for (let dx = 0; dx < destWidth; dx++) {
+      const y = dy % height, x = dx % width;
+      const key = cellKey(r + dy, c + dx);
+      const previous = cells[key];
+      if (clip) {
+        const entry = clip.cells[cellKey(y, x)];
+        if (valuesOnly) {
+          const value = entry?.result ?? entry?.source;
+          if (previous || value) changes[key] = { ...previous, v: value?.v ?? '', type: value?.type };
+        } else if (entry) {
+          changes[key] = clip.cut ? { ...entry.source } : copyCell(entry.source, r + dy - (clip.sourceRows?.[y] ?? clip.r + y), c + dx - clip.c - x);
+        } else changes[key] = undefined;
+      } else {
+        const value = rows[y][x] ?? '';
+        changes[key] = valuesOnly && value.startsWith('=') ? { ...previous, v: value, type: 'text' }
+          : cellFromInput(previous, value, wb.date1904);
       }
     }
+  }
+  if (!canEditTableHeaders(newArea) || Object.keys(changes).some(key => {
+    const [row, col] = key.split(',').map(Number);
+    return spillChild(row, col);
+  }) || !validateInputs(changes)) return;
+  mutate(() => {
+    for (const [key, cell] of Object.entries(changes)) {
+      if (cell) cells[key] = cell;
+      else delete cells[key];
+    }
+    updateTablesAfterEdit(newArea);
   });
   setRange(r, c, r + destHeight - 1, c + destWidth - 1);
-  rowCount.value = Math.max(rowCount.value, endRow.value + 1);
-  colCount.value = Math.max(colCount.value, endCol.value + 1);
   focusGrid();
 }
 async function mergeSelection() {
+  if (activeSheet.value.pivot) return;
   const { r, c, er, ec } = range.value;
+  if (activeSheet.value.tables?.some(table => rangesOverlap(table, range.value))) {
+    notice.value = '表格区域内不能合并单元格。';
+    return;
+  }
   if (currentMerge.value) {
     mutate(() => {
       activeSheet.value.merges = (activeSheet.value.merges || []).filter((m) => m !== currentMerge.value);
     });
     return;
   }
-  if (r === er && c === ec) return;
+  if ((r === er && c === ec) || !operationFits(range.value, '合并')) return;
   const hasData = Object.entries(activeSheet.value.cells).some(([key, cell]) => {
     const [rr, cc] = key.split(',').map(Number);
     return inRange(rr, cc) && (rr !== r || cc !== c) && cell.v !== '';
@@ -1347,39 +1734,248 @@ async function mergeSelection() {
   });
   setRange(r, c, er, ec);
 }
-function applyTable() {
-  mutate(() =>
-    eachSelected((r, c) => {
-      const key = cellKey(r, c),
-        head = r === range.value.r;
-      activeSheet.value.cells[key] = {
-        ...(activeSheet.value.cells[key] || { v: '' }),
-        bg: head ? '#217346' : (r - range.value.r) % 2 ? '#e9f2ec' : '#ffffff',
-        fc: head ? '#ffffff' : '#202020',
-        b: head,
-        border: true,
-      };
-    })
-  );
-}
-function toggleFilter() {
+const createTableHasHeaders = ref(true);
+const chartDialog = ref('');
+const chartViews = computed(() => (activeSheet.value.charts || []).map(chart => ({
+  chart, data: chartData(chart, wb, sheetIdx.value, evaluator.value),
+})));
+function openChart() {
+  if (!allowStructureEdit()) return;
+  commitEdit();
   commitFormula();
+  const area = filterArea(activeSheet.value, range.value);
+  chartDialog.value = address(area.r, area.c) + ':' + address(area.er, area.ec);
+}
+function closeChart() {
+  chartDialog.value = '';
+  focusGrid();
+}
+function insertChart(chart: ChartDefinition) {
   mutate(() => {
+    const charts = activeSheet.value.charts ??= [];
+    while (charts.some(other => other.anchor.c === chart.anchor.c && other.anchor.r === chart.anchor.r) && chart.anchor.r < MAX_ROWS - 20)
+      chart.anchor.r += 10;
+    charts.push(chart);
+  });
+  closeChart();
+}
+function removeChart(index: number) {
+  if (!allowStructureEdit()) return;
+  mutate(() => activeSheet.value.charts?.splice(index, 1));
+  focusGrid();
+}
+function tableConflict(area: Merge, except?: ExcelTable) {
+  const sheet = activeSheet.value;
+  return sheet.tables?.some(table => table !== except && rangesOverlap(table, area)) ||
+    sheet.merges?.some(merge => rangesOverlap(merge, area)) ||
+    (sheet.autoFilter && rangesOverlap(sheet.autoFilter, area));
+}
+function openCreateTable() {
+  if (!allowStructureEdit()) return;
+  const area = filterArea(activeSheet.value, range.value);
+  createTableHasHeaders.value = true;
+  openDialog({
+    kind: 'table', title: '创建表格', label: '表格区域',
+    value: address(area.r, area.c) + ':' + address(area.er, area.ec),
+  });
+}
+function createTable(value: string) {
+  const area = parseTableArea(value);
+  if (!area) { dialogError.value = '请输入有效的单元格区域'; return false; }
+  if (!operationFits(area, '创建表格')) { dialogError.value = notice.value; return false; }
+  if (tableConflict(area)) { dialogError.value = '区域与现有表格、筛选或合并单元格重叠'; return false; }
+  const addHeaders = !createTableHasHeaders.value;
+  const addDataRow = !addHeaders && area.r === area.er && area.er < MAX_ROWS - 1 &&
+    !tableConflict({ ...area, er: area.er + 1 });
+  const table: ExcelTable = {
+    ...area,
+    er: area.er + Number(addHeaders || addDataRow),
+    name: nextTableName(wb),
+    fields: Array.from({ length: area.ec - area.c + 1 }, () => ({ name: '' })),
+  };
+  const setTable = () => {
     const sheet = activeSheet.value;
-    if (sheet.autoFilter) delete sheet.autoFilter;
-    else sheet.autoFilter = { ...filterArea(sheet, range.value), columns: {} };
+    (sheet.tables ??= []).push(table);
+    refreshTableHeaders(sheet, table, table.c, table.ec);
+  };
+  if (addHeaders) {
+    if (table.er >= MAX_ROWS || !insertDimension('row', false, { start: table.r, end: table.r }, setTable)) {
+      dialogError.value = '无法在此处插入标题行';
+      return false;
+    }
+  } else mutate(setTable);
+  setRange(table.r, table.c, table.er, table.ec);
+  tab.value = 'table';
+  return true;
+}
+function tableCellClass(row: number, col: number) {
+  const table = tableAt(activeSheet.value, row, col);
+  if (!table) return;
+  if (table.headerRow !== false && row === table.r) return 'table-header';
+  if (table.totalsRow && row === table.er) return 'table-total';
+  if (table.rowStripes !== false && (row - tableDataStart(table)) % 2 === 0) return 'table-row';
+}
+function changeTableName(event: Event) {
+  const input = event.target as HTMLInputElement, table = currentTable.value;
+  if (!table) return;
+  const name = input.value.trim();
+  if (name !== table.name && allowStructureEdit()) {
+    if (tableNameValid(name, wb, table)) mutate(() => renameTable(wb, table, name));
+    else notice.value = '请输入未使用的表格名称，名称不能包含空格或与单元格地址相同';
+  }
+  input.value = table.name;
+}
+function removeTable() {
+  const sheet = activeSheet.value, table = currentTable.value;
+  if (!table || !allowStructureEdit()) return;
+  mutate(() => {
+    // Structured formulas need the table while they are being converted to cell references.
+    replaceTableReferences(wb, sheetIdx.value, table);
+    sheet.tables = sheet.tables?.filter(item => item !== table);
+    if (!sheet.tables?.length) delete sheet.tables;
   });
   focusGrid();
 }
-function clearFilters() {
-  const filter = activeSheet.value.autoFilter;
-  if (filter) mutate(() => { filter.columns = {}; });
+function toggleTableStripes(event: Event) {
+  const table = currentTable.value;
+  const input = event.target as HTMLInputElement;
+  if (!table) return;
+  if (allowStructureEdit()) mutate(() => { table.rowStripes = input.checked; });
+  else input.checked = table.rowStripes !== false;
+}
+const tableTotals: Record<NonNullable<TableField['total']>, number> = { sum: 109, average: 101, count: 103 };
+function toggleTableTotals(event: Event) {
+  const table = currentTable.value, sheet = activeSheet.value, input = event.target as HTMLInputElement;
+  if (!table) return;
+  if (!allowStructureEdit()) {
+    input.checked = !!table.totalsRow;
+    return;
+  }
+  if (table.totalsRow) {
+    mutate(() => {
+      for (let col = table.c; col <= table.ec; col++) delete sheet.cells[cellKey(table.er, col)];
+      delete table.totalsRow;
+      table.er--;
+    });
+  } else {
+    const row = table.er + 1, addition = { ...table, r: row, er: row };
+    if (row >= MAX_ROWS || tableConflict(addition, table) || table.fields.some((_, i) => !isBlankCell(sheet.cells[cellKey(row, table.c + i)]))) {
+      input.checked = false;
+      notice.value = '请先为汇总行留出空白行';
+      return;
+    }
+    mutate(() => {
+      table.er = row;
+      table.totalsRow = true;
+      if (!table.fields.some(field => field.total || field.totalLabel)) table.fields[0].totalLabel = '汇总';
+      for (let col = table.c; col <= table.ec; col++) writeTableTotal(table, col);
+    });
+  }
+}
+function writeTableTotal(table: ExcelTable, col: number) {
+  const field = table.fields[col - table.c], cells = activeSheet.value.cells, key = cellKey(table.er, col);
+  if (field.total) cells[key] = { v: `=SUBTOTAL(${tableTotals[field.total]},${table.name}[${tableFieldReference(field.name)}])` };
+  else if (field.totalLabel) cells[key] = { v: field.totalLabel, type: 'text' };
+  else delete cells[key];
+}
+function changeTableTotal(event: Event) {
+  const table = currentTable.value, col = selectedCol.value;
+  if (!table?.totalsRow) return;
+  const select = event.target as HTMLSelectElement;
+  if (!allowStructureEdit()) {
+    select.value = table.fields[col - table.c].total || '';
+    return;
+  }
+  const input = select.value as '' | NonNullable<TableField['total']>;
+  mutate(() => {
+    const field = table.fields[col - table.c];
+    field.total = input || undefined;
+    if (input) delete field.totalLabel;
+    writeTableTotal(table, col);
+  });
+}
+function updateTablesAfterEdit(area: Merge, calculatedColumn = false) {
+  if (xlsxSource?.preserveStructure) return;
+  const sheet = activeSheet.value;
+  for (const table of sheet.tables || []) {
+    const overlapsColumns = area.c <= table.ec && area.ec >= table.c;
+    const addRows = !table.totalsRow && overlapsColumns && area.r <= table.er + 1 && area.er > table.er;
+    const addCols = area.r <= table.er && area.er >= table.r && area.c <= table.ec + 1 && area.ec > table.ec;
+    const expanded = { ...table, er: addRows ? area.er : table.er, ec: addCols ? area.ec : table.ec };
+    const previousEnd = table.er, previousCol = table.ec;
+    if ((addRows || addCols) && !tableConflict(expanded, table) &&
+        (expanded.er - expanded.r + 1) * (expanded.ec - expanded.c + 1) <= MAX_OPERATION_CELLS) {
+      table.er = expanded.er;
+      for (let col = table.ec + 1; col <= expanded.ec; col++) table.fields.push({ name: '' });
+      table.ec = expanded.ec;
+    }
+    if (table.headerRow !== false && area.r <= table.r && area.er >= table.r) {
+      renameTableFields(wb, sheetIdx.value, table, refreshTableHeaders(sheet, table, area.c, area.ec));
+    } else if (table.ec > previousCol) refreshTableHeaders(sheet, table, previousCol + 1, table.ec);
+    if (table.er > previousEnd) {
+      for (let col = table.c; col <= table.ec; col++)
+        fillTableColumn(sheet, table, col, tableDataStart(table), previousEnd + 1, tableDataEnd(table));
+    }
+    if (calculatedColumn && area.r === area.er && area.c === area.ec &&
+        area.r >= tableDataStart(table) && area.r <= tableDataEnd(table) && area.c >= table.c && area.c <= table.ec) {
+      const cell = sheet.cells[cellKey(area.r, area.c)], field = table.fields[area.c - table.c];
+      if (!cell || !isFormulaCell(cell)) continue;
+      const start = tableDataStart(table), end = tableDataEnd(table);
+      if (Array.from({ length: end - start + 1 }, (_, i) => start + i).some(row =>
+        row !== area.r && !isBlankCell(sheet.cells[cellKey(row, area.c)]))) continue;
+      field.formula = copyCell(cell, start - area.r, 0).v;
+      fillTableColumn(sheet, table, area.c, start, start, end);
+    }
+  }
+}
+function toggleFilter() {
+  if (activeSheet.value.pivot) return;
+  commitFormula();
+  const existing = activeSheet.value.autoFilter;
+  const area = existing || filterArea(activeSheet.value, range.value);
+  if (!editableFilter(area)) return;
+  if (!activeSheet.value.autoFilter && activeSheet.value.tables?.some(table => rangesOverlap(area, table))) {
+    notice.value = '请使用表格标题上的筛选按钮';
+    return;
+  }
+  mutate(() => {
+    const sheet = activeSheet.value;
+    if (sheet.autoFilter) delete sheet.autoFilter;
+    else sheet.autoFilter = { ...area, columns: {} };
+  });
   focusGrid();
 }
-function openFilter(col: number, button: HTMLElement) {
+function editableFilter(area: Merge) {
+  if (canEvaluateFilter(area)) return true;
+  notice.value = '筛选区域过大。可在较小区域设置筛选，或在桌面 Excel 中调整此区域的筛选条件。';
+  return false;
+}
+function clearFilters() {
+  const sheet = activeSheet.value;
+  if (sheet.autoFilter && !editableFilter(sheet.autoFilter)) return;
+  const tables = (sheet.tables || []).filter(table => table.filterColumns);
+  if (!xlsxSource?.preserveStructure && tables.some(table => !editableFilter(table))) return;
+  mutate(() => {
+    if (sheet.autoFilter) sheet.autoFilter.columns = {};
+    if (!xlsxSource?.preserveStructure) for (const table of tables) delete table.filterColumns;
+  });
+  focusGrid();
+}
+function headerTable(row: number, col: number) {
+  const table = tableAt(activeSheet.value, row, col);
+  if (table?.r === row && table.headerRow !== false) return table;
+}
+function filterMarker(row: number, col: number) {
+  const table = headerTable(row, col);
+  if (table) return table.filterColumns?.[col] ? '▼' : '▾';
+  const filter = activeSheet.value.autoFilter;
+  if (filter?.r === row && col >= filter.c && col <= filter.ec) return filter.columns[col] ? '▼' : '▾';
+}
+function openFilter(row: number, col: number, button: HTMLElement) {
   commitEdit();
-  const sheet = activeSheet.value, filter = sheet.autoFilter;
-  if (!filter) return;
+  const sheet = activeSheet.value, table = headerTable(row, col);
+  const filter = table ? tableFilter(table) : sheet.autoFilter;
+  if (!filter || !editableFilter(filter)) return;
   const excluded = filterRows(filter, evaluator.value, sheetIdx.value, col);
   for (const row of sheet.hiddenRows || []) excluded.add(row);
   const values = new Map<string, string>();
@@ -1394,18 +1990,24 @@ function openFilter(col: number, button: HTMLElement) {
   const choices = [...values.values()].sort((a, b) => !a ? 1 : !b ? -1 : a.localeCompare(b, undefined, { numeric: true }));
   const condition = filter.columns[col];
   const selected = Array.isArray(condition) ? condition.map(v => values.get(v.toLowerCase()) ?? v) : condition;
-  filterMenu.value = { col, choices, selected, numericColumn: numbers > other, anchor: button.getBoundingClientRect(), title: filterValue(filter.r, col) || colName(col) };
+  filterMenu.value = { col, table, choices, selected, numericColumn: numbers > other, anchor: button.getBoundingClientRect(), title: filterValue(filter.r, col) || colName(col) };
 }
 function closeFilter() {
   filterMenu.value = undefined;
   focusGrid();
 }
 function applyFilter(values?: ColumnFilter) {
-  const menu = filterMenu.value, filter = activeSheet.value.autoFilter;
+  const menu = filterMenu.value;
+  const table = menu?.table, filter = table ? tableFilter(table) : activeSheet.value.autoFilter;
   if (!menu || !filter) return;
+  if (table && !allowStructureEdit()) {
+    closeFilter();
+    return;
+  }
   mutate(() => {
     if (values) filter.columns[menu.col] = values;
     else delete filter.columns[menu.col];
+    if (table) table.filterColumns = Object.keys(filter.columns).length ? filter.columns : undefined;
   });
   if (hiddenRows.value.has(selectedRow.value)) setRange(filter.r, menu.col);
   closeFilter();
@@ -1418,6 +2020,15 @@ function usedBounds(sheet = activeSheet.value) {
     er = Math.max(er, r);
     ec = Math.max(ec, c);
   }
+  for (const table of sheet.tables || []) {
+    er = Math.max(er, table.er);
+    ec = Math.max(ec, table.ec);
+  }
+  const sheetIndex = wb.sheets.indexOf(sheet);
+  if (sheetIndex >= 0) for (const spill of evaluator.value.spills(sheetIndex).values()) {
+    er = Math.max(er, spill.er);
+    ec = Math.max(ec, spill.ec);
+  }
   return { er: Math.max(er, sheet.autoFilter?.er || 0), ec: Math.max(ec, sheet.autoFilter?.ec || 0) };
 }
 function dataRange() {
@@ -1425,51 +2036,85 @@ function dataRange() {
   const bounds = usedBounds();
   return { r: 0, c: 0, ...bounds };
 }
+interface SortLevel { col: number; desc: boolean }
+const sortDialog = ref<{ area: Merge; selected: number; columns: { index: number; letter: string; label: string }[] }>();
+function sortArea() {
+  const table = currentTable.value;
+  const { r, c, er, ec } = range.value;
+  if (table && r === er && c === ec)
+    return { r: table.r, c: table.c, er: tableDataEnd(table), ec: table.ec };
+  return filterArea(activeSheet.value, range.value);
+}
+function openCustomSort() {
+  commitEdit();
+  const area = sortArea();
+  if (area.er <= area.r || !operationFits(area, '排序')) return;
+  const columns = Array.from({ length: area.ec - area.c + 1 }, (_, i) => {
+    const index = area.c + i;
+    return { index, letter: colName(index), label: evaluator.value.formatted(sheetIdx.value, area.r, index) };
+  });
+  sortDialog.value = { area, selected: Math.max(area.c, Math.min(area.ec, selectedCol.value)), columns };
+}
+function closeCustomSort() {
+  sortDialog.value = undefined;
+  focusGrid();
+}
+function applyCustomSort(levels: SortLevel[], headers: boolean) {
+  const area = sortDialog.value?.area;
+  if (area) sortRows(area, levels, headers);
+  hasHeaders.value = headers;
+  closeCustomSort();
+}
 function sortSelection(desc: boolean) {
   commitEdit();
-  const area = dataRange(),
-    col = selectedCol.value,
-    rows: Array<{
-      cells: Array<CellData | undefined>;
-      value: string | number | boolean;
-      originalRow: number;
-    }> = [];
-  if (hasHeaders.value && area.r === 0 && area.er > 0) area.r++;
-  for (let r = area.r; r <= area.er; r++)
-    rows.push({
-      cells: Array.from(
-        { length: area.ec - area.c + 1 },
-        (_, i) => activeSheet.value.cells[cellKey(r, area.c + i)]
-      ),
-      value: evaluator.value(sheetIdx.value, r, col),
-      originalRow: r,
-    });
+  sortRows(sortArea(), [{ col: selectedCol.value, desc }], currentTable.value ? currentTable.value.headerRow !== false : hasHeaders.value);
+}
+function sortRows(area: Merge, levels: SortLevel[], headers: boolean) {
+  const from = area.r + Number(headers);
+  if (area.er <= from || !operationFits(area, '排序') || !canEditTableHeaders({ ...area, r: from })) return;
+  const sheet = activeSheet.value;
+  if ([...evaluator.value.spills(sheetIdx.value).values()].some(spill => rangesOverlap(spill, area))) {
+    notice.value = '排序区域含有数组公式。';
+    return;
+  }
+  if (sheet.merges?.some(merge => merge.r <= area.er && merge.er >= from && merge.c <= area.ec && merge.ec >= area.c)) {
+    notice.value = '排序区域含有合并单元格，请先取消合并。';
+    return;
+  }
+  const rows = Array.from({ length: area.er - from + 1 }, (_, i) => {
+    const row = from + i;
+    return {
+      row,
+      cells: Array.from({ length: area.ec - area.c + 1 }, (_, col) => sheet.cells[cellKey(row, area.c + col)]),
+      values: levels.map(({ col }) => evaluator.value(sheetIdx.value, row, col)),
+    };
+  });
+  const compareText = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'accent' });
   rows.sort((a, b) => {
-    const cmp =
-      typeof a.value === 'number' && typeof b.value === 'number'
-        ? a.value - b.value
-        : String(a.value).localeCompare(String(b.value), 'zh-CN', { numeric: true });
-    return desc ? -cmp : cmp;
+    for (let i = 0; i < levels.length; i++) {
+      const left = a.values[i], right = b.values[i];
+      if (left === right) continue;
+      if (left === '' || right === '') return left === '' ? 1 : -1;
+      const order = typeof left === 'number' && typeof right === 'number' ? left - right :
+        compareText.compare(String(left), String(right));
+      if (order) return levels[i].desc ? -order : order;
+    }
+    return a.row - b.row;
   });
   mutate(() => {
-    rows.forEach((row, ri) =>
-      row.cells.forEach((cell, ci) => {
-        const key = cellKey(area.r + ri, area.c + ci);
-        if (cell)
-          activeSheet.value.cells[key] = copyCell(cell, area.r + ri - row.originalRow, 0);
-        else delete activeSheet.value.cells[key];
-      })
-    );
-    activeSheet.value.merges = (activeSheet.value.merges || []).filter(
-      (m) => m.er < area.r || m.r > area.er || m.ec < area.c || m.c > area.ec
-    );
+    rows.forEach((entry, offset) => entry.cells.forEach((cell, col) => {
+      const row = from + offset, key = cellKey(row, area.c + col);
+      if (cell) sheet.cells[key] = copyCell(cell, row - entry.row, 0);
+      else delete sheet.cells[key];
+    }));
   });
-  notice.value = '已按当前列排序；多列数据可先选择完整区域';
+  notice.value = '已排序';
 }
 function removeDuplicates() {
-  const area = dataRange(),
-    seen = new Set<string>(),
-    rows: CellData[][] = [];
+  if (activeSheet.value.pivot) return;
+  const area = dataRange();
+  if (!operationFits(area, '删除重复行')) return;
+  const seen = new Set<string>(), rows: CellData[][] = [];
   let removed = 0;
   for (let r = area.r; r <= area.er; r++) {
     const row = Array.from(
@@ -1498,11 +2143,11 @@ function removeDuplicates() {
   notice.value = `已删除 ${removed} 个重复行`;
 }
 function insertFunction(name: string) {
+  if (activeSheet.value.pivot) return;
   const selected = range.value;
   const multiple = selected.r !== selected.er || selected.c !== selected.ec;
-  if (multiple && selected.er < 9999) {
+  if (multiple && selected.er < MAX_ROWS - 1) {
     setRange(selected.er + 1, selected.c);
-    rowCount.value = Math.max(rowCount.value, selected.er + 2);
   }
   formulaValue.value =
     name === 'IF'
@@ -1518,14 +2163,14 @@ function insertFunction(name: string) {
     );
 }
 function autoSum() {
+  if (activeSheet.value.pivot) return;
   const { r, c, er, ec } = range.value;
   if (r !== er || c !== ec) {
     const target = er + 1;
-    if (target > 9999) return;
+    if (target >= MAX_ROWS) return;
     const expr = `=SUM(${address(r, c)}:${address(er, c)})`;
     setRange(target, c);
     mutate(() => (activeSheet.value.cells[cellKey(target, c)] = { v: expr }));
-    rowCount.value = Math.max(rowCount.value, target + 1);
     return;
   }
   let start = r - 1;
@@ -1540,28 +2185,42 @@ function autoSum() {
     formulaRef.value?.setSelectionRange(5, 5);
   }
 }
-function insertDimension(axis: 'row' | 'col', remove: boolean) {
+function insertDimension(axis: 'row' | 'col', remove: boolean, bounds?: { start: number; end: number }, after?: () => void) {
+  if (activeSheet.value.pivot || !allowStructureEdit()) return false;
   commitEdit();
-  const start = axis === 'row' ? range.value.r : range.value.c,
-    end = axis === 'row' ? range.value.er : range.value.ec,
+  const start = bounds?.start ?? (axis === 'row' ? range.value.r : range.value.c),
+    end = bounds?.end ?? (axis === 'row' ? range.value.er : range.value.ec),
     count = end - start + 1,
-    limit = axis === 'row' ? 10000 : 256;
+    limit = axis === 'row' ? MAX_ROWS : MAX_COLUMNS;
   const sheet = activeSheet.value;
   const edit = { axis, start, end, remove };
   const lo = axis === 'row' ? 'r' : 'c';
   const hi = axis === 'row' ? 'er' : 'ec';
+  const pivots = wb.sheets.flatMap(owner => owner.pivot?.sourceSheet === sheet.name ? [owner.pivot] : []);
+  if (remove && pivots.some(pivot => {
+    if (axis === 'row') return start <= pivot.source.r && end >= pivot.source.r;
+    return [pivot.rowField, pivot.valueField].some(field => start <= pivot.source.c + field && end >= pivot.source.c + field);
+  })) {
+    notice.value = '删除前请先调整引用此处的数据透视表字段。';
+    return false;
+  }
   const sizes = axis === 'row' ? sheet.heights : sheet.widths;
   if (!remove && (
     Object.keys(sheet.cells).some(key => +key.split(',')[axis === 'row' ? 0 : 1] >= limit - count) ||
     sheet.merges?.some(merge => merge[hi] >= limit - count) ||
+    sheet.tables?.some(table => table[hi] >= limit - count) ||
+    sheet.validations?.some(rule => rule[hi] >= limit - count) ||
+    sheet.conditionalRules?.some(rule => rule[hi] >= limit - count) ||
+    pivots.some(pivot => pivot.source[hi] >= limit - count) ||
     (sheet.autoFilter && sheet.autoFilter[hi] >= limit - count) ||
     (axis === 'row' && sheet.hiddenRows?.some(row => row >= limit - count)) ||
     Object.keys(sizes || {}).some(key => +key >= limit - count)
   )) {
     notice.value = '插入后将超出工作表范围';
-    return;
+    return false;
   }
   mutate(() => {
+    xlsxStructureEdited = true;
     const cells: Record<string, CellData> = {};
     for (const [key, cell] of Object.entries(activeSheet.value.cells)) {
       let [r, c] = key.split(',').map(Number);
@@ -1607,6 +2266,40 @@ function insertDimension(axis: 'row' | 'col', remove: boolean) {
       if (axis === 'row') activeSheet.value.heights = mapped;
       else activeSheet.value.widths = mapped;
     }
+    const shiftRule = <T extends Merge>(rule: T) => {
+      const span = resizeSpan(rule[lo], rule[hi], edit);
+      return span ? [{ ...rule, [lo]: span[0], [hi]: span[1] }] : [];
+    };
+    if (sheet.validations) sheet.validations = sheet.validations.flatMap(shiftRule);
+    if (sheet.conditionalRules) sheet.conditionalRules = sheet.conditionalRules.flatMap(shiftRule);
+    if (sheet.print?.area) sheet.print.area = shiftRule(sheet.print.area)[0];
+    for (const pivot of pivots) {
+      const source = shiftRule(pivot.source)[0];
+      if (!source) continue;
+      if (axis === 'col') {
+        const moveField = (field: number | undefined) => {
+          if (field === undefined) return;
+          const col = pivot.source.c + field;
+          const position = resizeSpan(col, col, edit);
+          return position ? position[0] - source.c : undefined;
+        };
+        const row = moveField(pivot.rowField), value = moveField(pivot.valueField);
+        if (row === undefined || value === undefined) continue;
+        pivot.rowField = row;
+        pivot.valueField = value;
+        pivot.columnField = moveField(pivot.columnField);
+        const previous = pivot.slicerField;
+        pivot.slicerField = moveField(previous);
+        if (pivot.slicerField === undefined) delete pivot.selected;
+      }
+      pivot.source = source;
+    }
+    if (axis === 'row' && sheet.print?.titleRows)
+      sheet.print.titleRows = resizeSpan(...sheet.print.titleRows, edit) || undefined;
+    for (const owner of wb.sheets)
+      for (const rule of owner.validations || [])
+        if (rule.kind === 'list' && !literalOptions(rule.source))
+          rule.source = adjustFormulaForEdit('=' + rule.source.replace(/^=/, ''), owner.name, sheet.name, edit).slice(1);
     for (const owner of wb.sheets)
       for (const cell of Object.values(owner.cells)) {
         if (isFormulaCell(cell)) cell.v = adjustFormulaForEdit(cell.v, owner.name, sheet.name, edit);
@@ -1614,8 +2307,11 @@ function insertDimension(axis: 'row' | 'col', remove: boolean) {
           cell.link = { ...cell.link, location: adjustFormulaForEdit(cell.link.location, owner.name, sheet.name, edit) };
         }
       }
+    resizeTables(sheet, edit);
+    after?.();
   });
   notice.value = `已${remove ? '删除' : '插入'} ${count} ${axis === 'row' ? '行' : '列'}`;
+  return true;
 }
 function startResize(event: PointerEvent, c: number) {
   const x = event.clientX,
@@ -1654,13 +2350,14 @@ function activateSheet(index: number) {
   setRange(reverseR ? end.r : first!.r, reverseC ? end.c : first!.c,
     reverseR ? first!.r : end.r, reverseC ? first!.c : end.c, active.r, active.c);
   filterMenu.value = undefined;
-  expandImportedGrid();
-  rowCount.value = Math.max(rowCount.value, range.value.er + 1);
-  colCount.value = Math.max(colCount.value, range.value.ec + 1);
   syncFormula();
   focusGrid();
-  nextTick(() => gridContainer.value?.querySelector(`[data-address="${address(active.r, active.c)}"]`)
-    ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+  nextTick(() => {
+    const grid = gridContainer.value;
+    if (!grid) return;
+    grid.scrollTop = grid.scrollLeft = 0;
+    revealCell(active.r, active.c);
+  });
 }
 function uniqueSheetName(name = 'Sheet') {
   let n = 1;
@@ -1668,16 +2365,21 @@ function uniqueSheetName(name = 'Sheet') {
   return `${name}${n}`;
 }
 function addSheet() {
+  if (!allowStructureEdit()) return;
   mutate(() => wb.sheets.push({ name: uniqueSheetName(), cells: {} }));
   switchSheet(wb.sheets.length - 1);
 }
 function duplicateSheet() {
+  if (!allowStructureEdit()) return;
   commitEdit();
   const data = JSON.parse(JSON.stringify(activeSheet.value)) as Sheet;
   data.selection = currentSelection();
   data.name = uniqueSheetName(activeSheet.value.name.slice(0, 25) + ' 副本');
   updateSheetReferences([data], activeSheet.value.name, data.name);
-  mutate(() => wb.sheets.push(data));
+  mutate(() => {
+    wb.sheets.push(data);
+    for (const table of data.tables || []) renameTable({ sheets: [data] }, table, nextTableName(wb));
+  });
   switchSheet(wb.sheets.length - 1);
 }
 function hideSheet() {
@@ -1695,6 +2397,7 @@ function openUnhide() {
   nextTick(() => unhideList.value?.focus());
 }
 async function removeSheet() {
+  if (!allowStructureEdit()) return;
   const adjacent = nextSheet.value ?? previousSheet.value;
   if (adjacent === undefined) return;
   const choice = await confirmAction('删除工作表', `删除“${activeSheet.value.name}”？可用撤销恢复。`);
@@ -1709,6 +2412,7 @@ async function removeSheet() {
   activateSheet(sheetIdx.value);
 }
 function renameSheet(index: number) {
+  if (!allowStructureEdit()) return;
   openDialog({
     kind: 'rename',
     title: '重命名工作表',
@@ -1736,7 +2440,7 @@ function renameDocument() {
 }
 
 type DialogState = {
-  kind: 'open' | 'save' | 'rename' | 'find' | 'width' | 'height' | 'confirm' | 'unhide' | 'numberFormat' | 'link';
+  kind: 'open' | 'save' | 'rename' | 'find' | 'width' | 'height' | 'confirm' | 'unhide' | 'numberFormat' | 'link' | 'table';
   title: string;
   label?: string;
   value?: string;
@@ -1793,6 +2497,8 @@ async function closeWindow() {
 async function createNew() {
   if (!(await mayReplace())) return;
   removeDraft();
+  xlsxSource = undefined;
+  xlsxStructureEdited = false;
   wb.sheets = [{ name: 'Sheet1', cells: {} }];
   wb.compatibility = { setVersion: 2 };
   wb.date1904 = undefined;
@@ -1915,6 +2621,10 @@ async function submitDialog() {
   const d = { ...dialog.value },
     value = (d.value || '').trim();
   dialogError.value = '';
+  if (d.kind === 'table') {
+    if (createTable(value)) closeDialog();
+    return;
+  }
   if (d.kind === 'link') {
     const original = currentCell.value.link;
     let link: CellLink;
@@ -2002,6 +2712,8 @@ async function submitDialog() {
     mutate(() => {
       wb.sheets[d.index!].name = value;
       updateSheetReferences(wb.sheets, previous, value);
+      for (const sheet of wb.sheets)
+        if (sheet.pivot?.sourceSheet.toLowerCase() === previous.toLowerCase()) sheet.pivot.sourceSheet = value;
     });
     dialog.value = null;
     return;
@@ -2012,6 +2724,10 @@ async function submitDialog() {
       max = d.kind === 'width' ? 500 : 400;
     if (!Number.isFinite(size) || size < min || size > max) {
       dialogError.value = `请输入 ${min}–${max} 之间的数字`;
+      return;
+    }
+    if (d.kind === 'height' && range.value.er - range.value.r + 1 > MAX_OPERATION_CELLS) {
+      dialogError.value = '选中的行过多，请缩小区域。';
       return;
     }
     mutate(() => {
@@ -2039,14 +2755,8 @@ async function submitDialog() {
       return;
     }
     setRange(next[0], next[1]);
-    rowCount.value = Math.max(rowCount.value, next[0] + 1);
-    colCount.value = Math.max(colCount.value, next[1] + 1);
     notice.value = `找到 ${entries.length} 处匹配`;
-    nextTick(() =>
-      gridContainer.value
-        ?.querySelector(`[data-address="${address(next[0], next[1])}"]`)
-        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    );
+    nextTick(() => revealCell(next[0], next[1]));
   }
 }
 function replaceAll() {
@@ -2094,19 +2804,24 @@ async function writeNative(path: string) {
     return false;
   }
 }
+function exportWorkbookFile(warnings: string[]) {
+  // The editor can accept more edits while the ZIP is being generated.
+  const book: Workbook = JSON.parse(JSON.stringify(workbookForSave()));
+  return exportXlsx(book, xlsxSource, xlsxStructureEdited, message => warnings.push(message));
+}
 async function saveFile(as = false): Promise<boolean> {
   commitEdit();
   commitFormula();
   renameDocument();
   if (office.standalone) {
     try {
-      const saved = snapshot.value;
-      const name = await saveOfficeDownload(documentName.value, 'xlsx', as, () => exportXlsx(workbookForSave()));
+      const saved = snapshot.value, warnings: string[] = [];
+      const name = await saveOfficeDownload(documentName.value, 'xlsx', as, () => exportWorkbookFile(warnings));
       if (!name) return false;
       documentName.value = name;
       filePath.value = name + '.xlsx';
       savedSnapshot.value = saved;
-      notice.value = `已发起下载 ${filePath.value}`;
+      notice.value = [`已发起下载 ${filePath.value}`, ...warnings].join(' ');
       return true;
     } catch (error) {
       notice.value = error instanceof Error ? error.message : '保存失败';
@@ -2123,13 +2838,10 @@ async function saveFile(as = false): Promise<boolean> {
   const path = filePath.value || (await nextAvailablePath());
   return writeNative(path);
 }
-function expandImportedGrid() {
-  const bounds = usedBounds();
-  rowCount.value = Math.max(100, Math.min(500, bounds.er + 20));
-  colCount.value = Math.max(26, Math.min(60, bounds.ec + 5));
-}
 function applyWorkbook(data: Workbook, name: string, path = '', sourcePath = '') {
   removeDraft();
+  xlsxSource = getXlsxSource(data);
+  xlsxStructureEdited = false;
   wb.sheets = data.sheets;
   wb.compatibility = data.compatibility;
   wb.date1904 = data.date1904;
@@ -2158,7 +2870,7 @@ function fromText(text: string, name: string) {
   if (/\.(csv|tsv|txt)$/i.test(name)) {
     const delimiter = /\.(tsv|txt)$/i.test(name) || text.split(/\r?\n/)[0].includes('\t') ? '\t' : ',';
     const rows = parseDelimited(text, delimiter);
-    if (rows.length > 10000 || rows.some((row) => row.length > 256)) throw new Error('表格超出支持范围');
+    if (rows.length > MAX_ROWS || rows.some((row) => row.length > MAX_COLUMNS)) throw new Error('表格超出支持范围');
     const cells: Record<string, CellData> = {};
     rows.forEach((row, r) =>
       row.forEach((v, c) => {
@@ -2177,7 +2889,9 @@ async function loadFile(path: string) {
       data = xlsx ? await importXlsx(raw) : fromText(decodeText(raw), path);
     applyWorkbook(data, path.split('/').pop()!, /\.vtxls$/i.test(path) ? path : '', path);
     importWarning.value = xlsx
-      ? '已读取单元格、公式、常见格式和合并区域；图表、宏及其他高级对象不会导入。'
+      ? office.standalone
+        ? '下载 XLSX 时保留源文件中的其他对象。'
+        : '下载 XLSX 可保留源文件中的其他对象，桌面工作簿仅保存编辑器支持的内容。'
       : '';
     if (xlsx) notice.value = importWarning.value;
     return true;
@@ -2200,7 +2914,9 @@ async function importFile(e: Event) {
       data = xlsx ? await importXlsx(await file.arrayBuffer()) : fromText(await file.text(), file.name);
     applyWorkbook(data, file.name, office.standalone ? file.name : '');
     importWarning.value = xlsx
-      ? '已读取单元格、公式、常见格式和合并区域；图表、宏及其他高级对象不会导入。'
+      ? office.standalone
+        ? '下载 XLSX 时保留源文件中的其他对象。'
+        : '下载 XLSX 可保留源文件中的其他对象，桌面工作簿仅保存编辑器支持的内容。'
       : '';
     notice.value = xlsx ? importWarning.value : office.standalone ? `已打开 ${file.name}` : '已导入，保存后会在桌面创建 .vtxls 副本';
   } catch (error) {
@@ -2219,30 +2935,99 @@ async function download(type: 'xlsx' | 'csv' | 'vtxls') {
   commitEdit();
   commitFormula();
   try {
-    const name = documentName.value || '工作簿';
-    if (type === 'xlsx') downloadBlob(await exportXlsx(workbookForSave()), name + '.xlsx');
+    const name = documentName.value || '工作簿', warnings: string[] = [];
+    if (type === 'xlsx') downloadBlob(await exportWorkbookFile(warnings), name + '.xlsx');
     else if (type === 'vtxls')
       downloadBlob(new Blob([JSON.stringify(workbookForSave())], { type: 'application/json' }), name + '.vtxls');
     else {
-      const { er, ec } = usedBounds(),
-        rows = Array.from({ length: er + 1 }, (_, r) =>
-          Array.from({ length: ec + 1 }, (_, c) =>
-            evaluator.value.formatted(sheetIdx.value, r, c)
-          )
-        );
+      const { er, ec } = usedBounds();
+      const pivot = pivotView.value;
+      if (!pivot && !operationFits({ r: 0, c: 0, er, ec }, '导出 CSV')) return;
+      const rows = pivot ? [pivot.headings, ...pivot.rows.map(row => row.map(String))] :
+        Array.from({ length: er + 1 }, (_, r) => Array.from({ length: ec + 1 }, (_, c) =>
+          evaluator.value.formatted(sheetIdx.value, r, c)));
       downloadBlob(
         new Blob(['\uFEFF' + toDelimited(rows)], { type: 'text/csv;charset=utf-8' }),
         name + '.csv'
       );
     }
-    notice.value = type === 'xlsx' ? '已导出工作簿，包含单元格、公式、格式与合并区域' : '已导出文件';
-  } catch {
-    notice.value = '导出失败，请重试';
+    notice.value = ['已导出文件', ...warnings].join(' ');
+  } catch (error) {
+    notice.value = error instanceof Error ? error.message : '导出失败，请重试';
   }
 }
+const pivotView = computed(() => {
+  const pivot = activeSheet.value.pivot;
+  return pivot ? calculatePivot(wb, pivot, evaluator.value) : undefined;
+});
+const pivotDialog = ref<{ source: Merge; sourceSheet: string; label: string; fields: string[]; pivot?: PivotTable }>();
+function openPivot(pivot?: PivotTable) {
+  if (!allowStructureEdit()) return;
+  commitEdit();
+  const sourceSheet = pivot?.sourceSheet || activeSheet.value.name;
+  const index = wb.sheets.findIndex(sheet => sheet.name.toLowerCase() === sourceSheet.toLowerCase());
+  if (index < 0) { notice.value = '找不到透视表的数据源。'; return; }
+  const source = pivot?.source || filterArea(activeSheet.value, range.value);
+  if (!operationFits(source, '创建数据透视表')) return;
+  if (source.er <= source.r) {
+    notice.value = '请选择包含标题和数据的区域。';
+    return;
+  }
+  const label = sourceSheet + '!' + address(source.r, source.c) + ':' + address(source.er, source.ec);
+  pivotDialog.value = { source, sourceSheet, label, fields: pivotFieldNames(evaluator.value, index, source), pivot };
+}
+function closePivot() {
+  pivotDialog.value = undefined;
+  focusGrid();
+}
+function applyPivot(fields: PivotFields) {
+  const dialog = pivotDialog.value;
+  if (!dialog) return;
+  const { source, sourceSheet, pivot } = dialog;
+  const next: PivotTable = { ...fields, source: { ...source }, sourceSheet };
+  if (pivot && pivot.slicerField === fields.slicerField) next.selected = pivot.selected;
+  mutate(() => {
+    if (pivot) activeSheet.value.pivot = next;
+    else wb.sheets.push({ name: uniqueSheetName('透视表'), cells: {}, pivot: next });
+  });
+  if (!pivot) switchSheet(wb.sheets.length - 1);
+  closePivot();
+}
+function setPivotSelection(selected?: string[]) {
+  if (!activeSheet.value.pivot) return;
+  mutate(() => {
+    activeSheet.value.pivot!.selected = selected;
+  });
+}
+const printSettingsOpen = ref(false);
+function closePrintSettings() {
+  printSettingsOpen.value = false;
+  focusGrid();
+}
+function setPrintSettings(settings: PrintSettings) {
+  mutate(() => { activeSheet.value.print = Object.values(settings).some(Boolean) ? settings : undefined; });
+  closePrintSettings();
+}
 function printSheet() {
-  const area = dataRange(),
-    frame = document.createElement('iframe');
+  if (pivotView.value) {
+    const pivot = appRef.value?.querySelector('.pivot-data table');
+    if (pivot) {
+      const frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;width:0;height:0;border:0;';
+      document.body.appendChild(frame);
+      const table = pivot.cloneNode(true) as HTMLTableElement;
+      table.style.cssText = 'border-collapse:collapse;width:100%;font:12pt Calibri,sans-serif;text-align:left';
+      frame.contentDocument?.body.append(table);
+      frame.contentWindow?.print();
+      setTimeout(() => frame.remove(), 1000);
+    }
+    return;
+  }
+  const settings = activeSheet.value.print, area = settings?.area || dataRange();
+  const titleRows = settings?.titleRows;
+  const fullPrintArea = titleRows ? { ...area, r: Math.min(area.r, titleRows[0]), er: Math.max(area.er, titleRows[1]) } : area;
+  if (!operationFits(fullPrintArea, '打印')) return;
+  const frame = document.createElement('iframe');
   frame.style.cssText = 'position:fixed;width:0;height:0;border:0;';
   document.body.appendChild(frame);
   const doc = frame.contentDocument;
@@ -2251,10 +3036,27 @@ function printSheet() {
     return;
   }
   const table = doc.createElement('table');
-  table.style.cssText = 'border-collapse:collapse;width:100%;font:11pt Calibri,sans-serif';
-  for (let r = area.r; r <= area.er; r++) {
-    if (hiddenRows.value.has(r)) continue;
-    const tr = doc.createElement('tr');
+  table.style.cssText = 'border-collapse:collapse;font:11pt Calibri,sans-serif';
+  const style = doc.createElement('style');
+  style.textContent = '@page { size: A4 ' + (settings?.landscape ? 'landscape' : 'portrait') +
+    '; margin: 12mm; } thead {display:table-header-group} tr {break-inside:avoid} body {margin:0}';
+  doc.head.appendChild(style);
+  const columns = doc.createElement('colgroup');
+  for (let c = area.c; c <= area.ec; c++) {
+    const column = doc.createElement('col');
+    if (!settings?.fitWidth) column.style.width = columnWidth(c) + 'px';
+    columns.appendChild(column);
+  }
+  if (settings?.fitWidth) {
+    table.style.width = '100%';
+    table.style.tableLayout = 'fixed';
+  }
+  table.appendChild(columns);
+  const header = table.createTHead(), body = table.createTBody();
+  const [start, end] = settings?.titleRows || [-1, -1];
+  const renderRow = (r: number, target: HTMLTableSectionElement) => {
+    if (hiddenRows.value.has(r)) return;
+    const tr = target.insertRow();
     for (let c = area.c; c <= area.ec; c++) {
       if (hiddenMerged(r, c)) continue;
       const td = doc.createElement('td');
@@ -2262,6 +3064,7 @@ function printSheet() {
       Object.assign(td.style, cellStyle(r, c));
       td.style.border = '1px solid #aaa';
       td.style.padding = '4px';
+      if (settings?.fitWidth) { td.style.whiteSpace = 'normal'; td.style.overflowWrap = 'anywhere'; }
       const m = mergeAt(r, c);
       if (m) {
         td.rowSpan = m.er - r + 1;
@@ -2269,8 +3072,9 @@ function printSheet() {
       }
       tr.appendChild(td);
     }
-    table.appendChild(tr);
-  }
+  };
+  for (let r = start; r >= 0 && r <= end; r++) renderRow(r, header);
+  for (let r = area.r; r <= area.er; r++) if (r < start || r > end) renderRow(r, body);
   doc.title = documentName.value;
   doc.body.appendChild(table);
   frame.contentWindow?.focus();
@@ -2291,7 +3095,13 @@ function onKeyDown(e: KeyboardEvent) {
     void openVirtual();
     return;
   }
-  if (isTextTarget(e.target) || dialog.value || filterMenu.value) return;
+  if (isTextTarget(e.target) || dialog.value || filterMenu.value || ruleDialog.value || sortDialog.value || printSettingsOpen.value || pivotDialog.value) return;
+  if (mod && !e.shiftKey && !e.altKey && key === 't') {
+    e.preventDefault();
+    openCreateTable();
+    return;
+  }
+  if (activeSheet.value.pivot && !(mod && ['z', 'y', 'pageup', 'pagedown'].includes(key))) return;
   if (mod && e.shiftKey && key === 'l') {
     e.preventDefault();
     toggleFilter();
@@ -2444,6 +3254,7 @@ onMounted(async () => {
   focusGrid();
 });
 onBeforeUnmount(() => {
+  fillCleanup?.();
   commitEdit();
   persistDraft();
   clearTimeout(draftTimer);
@@ -2507,101 +3318,119 @@ onBeforeUnmount(() => {
   outline: 2px solid #217346;
   outline-offset: -2px;
 }
+/* Use a neutral frame and reserve the sheet color for identity and selected commands. */
 .office-title {
-  height: 43px;
+  height: 42px;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 0 0 16px;
-  background: var(--accent);
-  color: white;
+  gap: 8px;
+  padding: 0 10px 0 13px;
+  background: #eef4f0;
+  color: #26342c;
+  border-bottom: 1px solid #dce6df;
 }
 .app-icon {
+  --ribbon-icon-size: 15px;
   display: grid;
-  place-content: center;
+  place-items: center;
+  flex: 0 0 25px;
   height: 25px;
-  width: 24px;
-  border: 1px solid #ffffff90;
-  font-size: 18px;
-  font-weight: 700;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
 }
 .document-name {
-  color: white;
-  min-width: 80px;
-  width: 170px;
-  max-width: 36%;
+  color: #23352b;
+  min-width: 76px;
+  width: 168px;
+  max-width: 38%;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: 4px;
   background: transparent;
-  padding: 4px;
+  padding: 4px 6px;
   font-size: 13px !important;
   font-weight: 600 !important;
   outline: 0;
 }
 .document-name:hover,
 .document-name:focus {
-  border-color: #ffffff70;
-  background: #ffffff15;
+  border-color: #afc3b5;
+  background: #fff;
 }
 .save-state {
   font-size: 11px;
-  color: #e3efe7;
+  color: #53685b;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .quick-actions {
-  margin-left: auto;
   display: flex;
-  gap: 5px;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
 }
 .quick-actions button {
-  font-size: 23px;
-  width: 31px;
-  height: 30px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 29px;
   padding: 0;
+  color: #385144;
+  border-radius: 5px;
+}
+.quick-actions button:not(:disabled):hover {
+  background: #dceae0;
+}
+.office-title :deep(.office-window-button) {
+  color: #32483b;
+}
+.office-title :deep(.office-window-button:not(.office-window-close):hover) {
+  background: #dceae0;
+}
+.office-title :deep(.office-window-close:hover) {
   color: #fff;
 }
-.quick-actions button:hover {
-  background: #ffffff26;
-}
-.quick-actions svg {
-  width: 17px;
-  height: 17px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.3;
+.office-title :deep(.office-window-button:focus-visible) {
+  outline-color: var(--accent);
 }
 .ribbon-tabs {
   display: flex;
   align-items: stretch;
-  gap: 3px;
-  background: #f5f6f5;
-  border-bottom: 1px solid var(--line);
-  height: 35px;
+  gap: 4px;
+  background: #f7faf8;
+  border-bottom: 1px solid #e2e9e4;
+  height: 36px;
   flex: none;
   padding: 0 10px;
   overflow-x: auto;
+  scrollbar-width: none;
 }
 .ribbon-tabs button {
   position: relative;
-  padding: 0 17px;
-  border-radius: 0;
+  flex: none;
+  padding: 0 15px;
+  border-radius: 5px 5px 0 0;
   min-height: 34px;
+  color: #3c4941;
+}
+.ribbon-tabs button:hover {
+  background: #eaf0ec;
 }
 .ribbon-tabs button.active {
   color: var(--accent);
   font-weight: 600;
   background: #fff;
 }
-.ribbon-tabs button.active:after {
+.ribbon-tabs button.active::after {
   content: '';
   position: absolute;
-  bottom: 0;
-  left: 15px;
-  right: 15px;
-  height: 3px;
+  bottom: 2px;
+  left: 12px;
+  right: 12px;
+  height: 2px;
   background: var(--accent);
   border-radius: 2px;
 }
@@ -2609,124 +3438,156 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 .ribbon {
+  --ribbon-icon-accent: #287f55;
   display: flex;
   align-items: stretch;
   flex: none;
-  height: 107px;
-  padding: 8px 8px 4px;
-  background: #fafbfa;
-  border-bottom: 1px solid var(--line);
+  height: 105px;
+  padding: 7px 7px 4px;
+  background: #fff;
+  border-bottom: 1px solid #dce6df;
   overflow-x: auto;
-  gap: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #b8c7be transparent;
 }
 .ribbon-group {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  border-right: 1px solid #dde1de;
-  padding: 0 12px;
-  gap: 5px;
+  align-items: stretch;
+  border-inline-end: 1px solid #e2e9e4;
+  padding: 0 10px;
+  gap: 3px;
   flex: none;
-  min-width: 80px;
 }
 .ribbon-group:last-child {
-  border-right: 0;
+  border-inline-end: 0;
 }
 .group-controls {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: 1;
+  min-height: 0;
 }
 .ribbon-group small {
   display: block;
   text-align: center;
-  color: #727a75;
-  font-size: 10px;
+  color: #56685d;
+  font-size: 11px;
   line-height: 14px;
+  white-space: nowrap;
 }
-.ribbon select {
-  height: 26px;
-  border: 1px solid #ccd3ce;
-  border-radius: 2px;
-  background: white;
-  padding: 2px 5px;
-  color: #242424;
-  min-width: 50px;
+.ribbon button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 5px;
+  padding: 3px 6px;
+  min-height: 26px;
+  line-height: 16px;
+  color: #303c34;
+}
+.ribbon button:enabled:hover, .ribbon .color-tool:hover {
+  background: #edf4ef;
+  border-color: #e3ece6;
+}
+.ribbon button:enabled:active {
+  background: #dcebe1;
+}
+.ribbon button:disabled:hover, .quick-actions button:disabled:hover {
+  background: transparent;
+}
+.ribbon .pressed, .ribbon .pressed:enabled:hover {
+  color: #164f33;
+  background: #e0eee5;
+  border-color: #bfd7c7;
+}
+.ribbon :is(select, .table-name input) {
+  height: 27px;
+  min-width: 48px;
+  border: 1px solid #cbd6ce;
+  border-radius: 4px;
+  background: #fcfdfc;
+  color: #26342c;
+  padding: 2px 6px;
 }
 .ribbon .stack {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 1px;
+  justify-content: center;
+  gap: 2px;
 }
-.ribbon .stack button {
-  text-align: left;
+.ribbon .stack button:not(.format-row button) {
+  justify-content: flex-start;
   min-height: 22px;
-  padding: 1px 5px;
+  padding-block: 2px;
+}
+.ribbon .two-column-tools {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(2, 24px);
+  align-content: center;
+  gap: 2px 3px;
 }
 .ribbon .large-tool {
-  height: 64px;
-  display: flex;
+  --ribbon-icon-size: 26px;
   flex-direction: column;
-  align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 4px 8px;
-}
-.large-symbol {
-  font-size: 27px;
-  color: var(--accent);
-  font-family: Arial, sans-serif;
-  line-height: 30px;
+  min-width: 57px;
+  min-height: 60px;
+  gap: 7px;
+  padding: 5px 7px;
 }
 .font-controls {
   display: grid;
-  grid-template-columns: 124px 53px;
-  gap: 5px;
+  grid-template-columns: 120px 50px;
+  align-content: center;
+  gap: 4px;
 }
 .format-row {
   display: flex;
   align-items: center;
-  gap: 1px;
-  grid-column: 1/-1;
+  gap: 2px;
+  grid-column: 1 / -1;
 }
 .format-row button {
-  padding: 2px 6px;
-  min-width: 26px;
-}
-.format-row svg {
-  width: 17px;
-  height: 17px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  vertical-align: middle;
-}
-.excel-app .pressed {
-  background: #d4e5da;
-  border-color: #b4cbbd;
-}
-.color-tool {
-  position: relative;
-  display: flex;
   justify-content: center;
+  min-width: 26px;
+  min-height: 27px;
+  padding: 3px 4px;
+}
+.ribbon label {
+  display: flex;
   align-items: center;
-  width: 29px;
-  height: 26px;
-  border-radius: 3px;
+  gap: 5px;
+  min-height: 22px;
+  white-space: nowrap;
+}
+.ribbon input[type='checkbox'] {
+  margin: 0 2px 0 0;
+  accent-color: var(--accent);
+}
+.ribbon .table-name {
+  flex-direction: column;
+  align-items: flex-start;
+  margin-right: 6px;
+}
+.ribbon .table-name input {
+  width: 132px;
+}
+.ribbon .color-tool {
+  position: relative;
+  justify-content: center;
+  width: 26px;
+  height: 27px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   cursor: pointer;
 }
-.color-tool:hover {
-  background: #e5eae7;
-}
-.color-tool span {
-  display: block;
-  min-width: 16px;
-  text-align: center;
-  font-weight: 700;
-  border-bottom: 3px solid transparent;
-  line-height: 17px;
+.ribbon .color-tool:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .color-tool input {
   position: absolute;
@@ -2735,15 +3596,6 @@ onBeforeUnmount(() => {
   height: 100%;
   opacity: 0;
   cursor: pointer;
-}
-.ribbon label {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-.ribbon input[type='checkbox'] {
-  accent-color: var(--accent);
 }
 .function-help {
   margin: 0 15px;
@@ -2765,7 +3617,7 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--line);
 }
 .name-box {
-  width: 87px;
+  width: clamp(82px, 17vw, 108px);
   height: 26px;
   border: 1px solid #d7dcd9;
   border-radius: 2px;
@@ -2780,17 +3632,17 @@ onBeforeUnmount(() => {
   margin: 0 6px;
 }
 .formula-bar button {
-  font-size: 19px;
-  color: #717d75;
+  display: grid;
+  place-items: center;
+  flex: 0 0 26px;
+  color: #53665a;
   padding: 0;
-  width: 25px;
 }
 .fx-symbol {
-  font-family: Georgia, serif;
-  font-style: italic;
-  font-size: 19px;
-  color: #52685a;
-  padding: 0 8px;
+  display: grid;
+  flex: 0 0 27px;
+  place-items: center;
+  color: #52665a;
 }
 .formula-input {
   flex: 1;
@@ -2808,77 +3660,48 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: #f5f6f5;
+  overflow-anchor: none;
+  background: #fff;
   scrollbar-color: #bdc5c0 #f2f4f2;
   scrollbar-width: thin;
 }
-.grid-table {
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-  background: #fff;
-  width: max-content;
-  min-width: 100%;
-  font-family: Calibri, '等线', sans-serif;
-}
-.grid-table th,
-.grid-table td {
+.grid-plane { position: relative; }
+.grid-window { position: sticky; top: 0; left: 0; overflow: hidden; }
+.grid-table { position: relative; background: #fff; font-family: Calibri, '等线', sans-serif; }
+.grid-pane { position: absolute; overflow: hidden; }
+.grid-row { display: contents; }
+.grid-table :is(.cell, .col-header, .row-header, .corner-header) {
+  position: absolute;
+  box-sizing: border-box;
   border-right: 1px solid #e0e4e1;
   border-bottom: 1px solid #e0e4e1;
-  box-sizing: border-box;
 }
-.col-header {
-  position: sticky;
-  top: 0;
-  height: 26px;
-  min-width: 40px;
+.col-header, .row-header, .corner-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: #f5f6f5;
   color: #555f59;
   font-size: 11px;
   font-weight: 400;
-  text-align: center;
-  z-index: 3;
-  cursor: s-resize;
   user-select: none;
 }
+.col-header { cursor: s-resize; }
+.row-header { cursor: e-resize; }
+.corner-header { width: 52px; height: 26px; justify-content: flex-end; padding-right: 5px; color: #a3ada6; cursor: cell; }
 .resize-handle {
   position: absolute;
-  right: -2px;
+  right: 0;
   top: 0;
   bottom: 0;
   width: 6px;
   cursor: col-resize;
-  z-index: 4;
 }
-.resize-handle:hover {
-  background: #21734677;
-}
-.corner-header {
-  position: sticky;
-  left: 0;
-  top: 0;
-  width: 44px;
-  min-width: 44px;
-  z-index: 5;
-  background: #f5f6f5;
-  color: #a3ada6;
-  cursor: cell;
-  text-align: right;
-  padding-right: 5px;
-}
-.row-header {
-  position: sticky;
-  left: 0;
-  background: #f5f6f5;
-  font-size: 11px;
-  font-weight: 400;
-  color: #58635b;
-  width: 44px;
-  min-width: 44px;
-  text-align: center;
-  z-index: 2;
-  cursor: e-resize;
-}
+.resize-handle:hover { background: #21734677; }
+.grid-pane.frozen-rows::after,
+.grid-pane.frozen-columns::before { content: ''; position: absolute; z-index: 5; pointer-events: none; }
+.grid-pane.frozen-rows::after { inset: auto 0 0; border-bottom: 1px solid #87998d; }
+.grid-pane.frozen-columns::before { inset: 0 0 0 auto; border-right: 1px solid #87998d; }
 .col-header.highlight,
 .row-header.highlight {
   color: #17673b;
@@ -2886,15 +3709,14 @@ onBeforeUnmount(() => {
   box-shadow: inset 0 -1px #217346;
 }
 .cell {
-  height: 27px;
+  display: flex;
+  align-items: center;
   padding: 0;
-  position: relative;
   cursor: cell;
-  vertical-align: middle;
   overflow: hidden;
-  min-width: 40px;
   background: #fff;
 }
+.cell-display { width: 100%; box-sizing: border-box; }
 .cell.in-range {
   background: #e7f0eb;
 }
@@ -2941,26 +3763,24 @@ onBeforeUnmount(() => {
 .error-cell {
   color: #ab2929;
 }
-.hide-grid td {
-  border-color: transparent;
-}
-.grid-table tr[data-frozen-row] > *,
-.grid-table [data-frozen-col] {
-  position: sticky;
-  z-index: 2;
-}
-.grid-table tr[data-frozen-row] > .cell[data-frozen-col] { z-index: 3; }
-.grid-table .row-header { z-index: 4; }
-.grid-table tr[data-frozen-row] > .row-header { z-index: 5; }
-.grid-table .col-header { z-index: 6; }
-.grid-table thead [data-frozen-col] { z-index: 7; }
-.grid-table .corner-header { z-index: 8; }
-.grid-table tr[data-frozen-row]:not(:has(+ tr[data-frozen-row])) > * { border-bottom-color: #87998d; }
-.grid-table [data-frozen-col]:not(:has(+ [data-frozen-col])) { border-right-color: #87998d; }
+.hide-grid .grid-table .cell { border-color: transparent; }
 .cell:has(.filter-arrow) .cell-display { padding-right: 20px; }
-.filter-arrow { position: absolute; right: 1px; bottom: 1px; width: 17px; height: 17px; padding: 0;
+.grid-table .table-row { background-color: #edf4ef; }
+.grid-table .table-header { background-color: #24744a; color: white; }
+.grid-table .table-header .cell-display { font-weight: 600; }
+.grid-table .table-total { background-color: #edf4ef; border-top: 2px solid #24744a; }
+.office-dialog label.table-header-choice { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.filter-arrow { position: absolute; right: 1px; top: 2px; width: 17px; height: 17px; padding: 0;
   border: 1px solid #b4bcb6; background: #f7f8f7; color: #333; font: 12px/14px sans-serif; }
+.fill-handle { position: absolute; z-index: 5; width: 8px; height: 8px; right: 0; bottom: 0;
+  border: 1px solid #fff; padding: 0; background: var(--accent); cursor: crosshair; }
+.cell:has(.filter-arrow) .fill-handle { right: 19px; }
+.cell.fill-preview { outline: 1px dashed var(--accent); outline-offset: -1px; }
+.validation-dropdown { position: absolute; right: 1px; bottom: 1px; width: 20px; height: 20px; padding: 0;
+  color: #23402a; background: #fff; border: 1px solid #b4bcb6; }
+.cell:has(.validation-dropdown) .cell-display { padding-right: 22px; }
 .filter-arrow.active { color: var(--accent); border-color: var(--accent); }
+.sheet-charts { display: flex; flex: none; gap: 8px; max-height: 30vh; padding: 7px; overflow: auto; background: #f3f6f3; }
 .sheet-bar {
   height: 36px;
   flex: none;

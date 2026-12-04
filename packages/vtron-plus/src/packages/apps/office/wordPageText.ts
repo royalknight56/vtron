@@ -1,8 +1,33 @@
-export type PageTextKind = 'header' | 'footer';
+import type { WordPageLayout } from './wordFormats';
+
+export const pageTextKinds = ['header', 'footer'] as const;
+export type PageTextKind = (typeof pageTextKinds)[number];
+export const pageTextVariants = ['default', 'first', 'even'] as const;
+export type PageTextVariant = (typeof pageTextVariants)[number];
 export interface PageText {
   text: string;
   align: 'left' | 'center' | 'right';
   distance: number;
+}
+export type PageTextPair = Record<PageTextKind, PageText> & { linked: Record<PageTextKind, boolean> };
+
+export function pageTextPair(layout: WordPageLayout, variant: PageTextVariant): PageTextPair {
+  return variant === 'default' ? layout : layout.variants[variant];
+}
+
+export function pageTextVariantAt(layout: WordPageLayout, pageInSection: number): PageTextVariant {
+  if (layout.differentFirstPage && pageInSection === 1) return 'first';
+  return layout.differentOddEven && pageInSection % 2 === 0 ? 'even' : 'default';
+}
+
+export function normalizePageTextPair(value?: Partial<PageTextPair>, distances?: PageTextPair): PageTextPair {
+  const header = pageText(value?.header);
+  const footer = pageText(value?.footer, 'center');
+  if (distances) {
+    header.distance = distances.header.distance;
+    footer.distance = distances.footer.distance;
+  }
+  return { header, footer, linked: { header: value?.linked?.header === true, footer: value?.linked?.footer === true } };
 }
 export function pageText(value?: Partial<PageText>, defaultAlign: PageText['align'] = 'left'): PageText {
   const distance = value?.distance;
@@ -18,6 +43,9 @@ export function pageText(value?: Partial<PageText>, defaultAlign: PageText['alig
 
 const tokens = /(\{页码\}|\{总页数\})/g;
 const field = (text: string) => (text === '{页码}' ? 'PAGE' : text === '{总页数}' ? 'NUMPAGES' : '');
+export function resolvePageText(text: string, page: number, total: number) {
+  return text.replace(tokens, token => String(token === '{页码}' ? page : total));
+}
 export function pageTextXml(value: PageText, escape: (text: string) => string) {
   return value.text
     .split('\n')

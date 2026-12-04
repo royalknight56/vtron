@@ -1,5 +1,7 @@
+import { MAX_COLUMNS, MAX_ROWS, MAX_OPERATION_CELLS, rangeSize } from './excelLimits';
 import { numericInput, wildcardMatch } from './excelCriteria';
-import type { makeEvaluator, Merge, Sheet } from './excelModel';
+import type { Merge, Sheet } from './excelModel';
+import type { ExcelTable } from './excelTables';
 
 export const filterOperators = {
   equal: '等于', notEqual: '不等于', greaterThan: '大于', greaterThanOrEqual: '大于或等于',
@@ -22,7 +24,7 @@ export interface AutoFilter extends Merge {
 export function validFilter(input?: AutoFilter): AutoFilter | undefined {
   if (!input) return;
   const { r, c, er, ec } = input;
-  if (![r, c, er, ec].every(Number.isInteger) || r < 0 || c < 0 || er < r || ec < c || er >= 10000 || ec >= 256) return;
+  if (![r, c, er, ec].every(Number.isInteger) || r < 0 || c < 0 || er < r || ec < c || er >= MAX_ROWS || ec >= MAX_COLUMNS) return;
   const columns: Record<number, ColumnFilter> = {};
   for (const [key, list] of Object.entries(input.columns || {})) {
     const col = Number(key);
@@ -75,9 +77,18 @@ function matchRule({ operator, value }: FilterRule) {
   };
 }
 
-export function filterRows(filter: AutoFilter | undefined, read: ReturnType<typeof makeEvaluator>, sheet: number, except?: number) {
+type FilterReader = ((sheet: number, row: number, col: number) => CellResult) & {
+  formatted(sheet: number, row: number, col: number): string;
+  isError(sheet: number, row: number, col: number): boolean;
+};
+
+export function canEvaluateFilter(area: Merge) {
+  return rangeSize(area) <= MAX_OPERATION_CELLS;
+}
+
+export function filterRows(filter: AutoFilter | undefined, read: FilterReader, sheet: number, except?: number) {
   const hidden = new Set<number>();
-  if (!filter) return hidden;
+  if (!filter || !canEvaluateFilter(filter)) return hidden;
   const criteria = Object.entries(filter.columns).filter(([col]) => +col !== except).map(([key, condition]) => {
     const col = Number(key);
     if (Array.isArray(condition)) {
@@ -97,13 +108,28 @@ export function filterRows(filter: AutoFilter | undefined, read: ReturnType<type
   return hidden;
 }
 
+export function tableFilter(table: ExcelTable): AutoFilter | undefined {
+  if (table.headerRow === false) return;
+  const { r, c, er, ec } = table;
+  return { r, c, er: er - Number(!!table.totalsRow), ec, columns: table.filterColumns || {} };
+}
+
+export function sheetFilterRows(sheet: Sheet, read: FilterReader, index: number) {
+  const hidden = filterRows(sheet.autoFilter, read, index);
+  for (const table of sheet.tables || []) {
+    if (!table.filterColumns) continue;
+    for (const row of filterRows(tableFilter(table), read, index)) hidden.add(row);
+  }
+  return hidden;
+}
+
 // A single-cell selection expands up to the surrounding empty rows and columns.
 export function filterArea(sheet: Sheet, selection: Merge): Merge {
   if (selection.r !== selection.er || selection.c !== selection.ec) return { ...selection };
   const area = { ...selection };
   const occupied = (r: number, c: number) => !!sheet.cells[r + ',' + c]?.v;
   const rowTouches = (r: number) => {
-    for (let c = Math.max(0, area.c - 1); c <= Math.min(255, area.ec + 1); c++) if (occupied(r, c)) return true;
+    for (let c = Math.max(0, area.c - 1); c <= Math.min(MAX_COLUMNS - 1, area.ec + 1); c++) if (occupied(r, c)) return true;
     return false;
   };
   const colTouches = (c: number) => {
@@ -114,9 +140,9 @@ export function filterArea(sheet: Sheet, selection: Merge): Merge {
   do {
     changed = false;
     while (area.r > 0 && rowTouches(area.r - 1)) { area.r--; changed = true; }
-    while (area.er < 9999 && rowTouches(area.er + 1)) { area.er++; changed = true; }
+    while (area.er + 1 < MAX_ROWS && rowTouches(area.er + 1)) { area.er++; changed = true; }
     while (area.c > 0 && colTouches(area.c - 1)) { area.c--; changed = true; }
-    while (area.ec < 255 && colTouches(area.ec + 1)) { area.ec++; changed = true; }
+    while (area.ec + 1 < MAX_COLUMNS && colTouches(area.ec + 1)) { area.ec++; changed = true; }
   } while (changed);
   return area;
 }

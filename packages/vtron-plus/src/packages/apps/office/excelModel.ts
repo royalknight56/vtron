@@ -1,6 +1,14 @@
+import { MAX_COLUMNS, MAX_ROWS, MAX_OPERATION_CELLS, MAX_STORED_CELLS, rangeSize } from './excelLimits';
+import { validatePivot, type PivotTable } from './excelPivot';
+import type { PrintSettings } from './excelPrintXml';
+import { filterArray, FormulaError, formulaFunctionName, isArrayValue, isDynamicFormula, lookupArray, mapArray, prefixFutureFunctions,
+  combineArrays, sortArray, uniqueArray, unwrapValue, type CellValue, type FormulaArray, type Scalar } from './excelDynamic';
 import { criterionMatcher, numericInput, wildcardMatch } from './excelCriteria';
 export { numericInput } from './excelCriteria';
-import { validFilter, type AutoFilter } from './excelFilter';
+import { isCellArea, validatedRules, type CellValidation, type ConditionalRule } from './excelRules';
+import { sheetFilterRows, validFilter, type AutoFilter } from './excelFilter';
+import { rangesOverlap, resolveTableReference, tableSelectorEnd, validTables, type ExcelTable } from './excelTables';
+import { validCharts, type ExcelChart } from './excelCharts';
 import { calculateText, joinText, textArity } from './excelText';
 import { decimalPlaces, displayClock, displayNumber, maxDecimals, renderFormatCode, scaleDecimal } from './excelNumberFormats';
 import { calendarSerial, dateParts, parseCalendarInput, parseClockInput, type ClockFormat } from './excelDates';
@@ -60,6 +68,12 @@ export interface SheetSelection {
   sqref: string;
 }
 export interface Sheet {
+  charts?: ExcelChart[];
+  pivot?: PivotTable;
+  print?: PrintSettings;
+  tables?: ExcelTable[];
+  validations?: CellValidation[];
+  conditionalRules?: ConditionalRule[];
   autoFilter?: AutoFilter;
   hiddenRows?: number[];
   state?: 'hidden' | 'veryHidden';
@@ -90,13 +104,22 @@ export function colName(idx: number): string {
 export function address(r: number, c: number) {
   return `${colName(c)}${r + 1}`;
 }
-export function parseAddress(value: string): { r: number; c: number } | null {
-  const match = /^\$?([A-Z]{1,3})\$?([1-9]\d*)$/i.exec(value.trim());
-  if (!match) return null;
+export function parseColumn(value: string) {
+  if (!/^\$?[A-Z]{1,3}$/i.test(value)) return null;
   let col = 0;
-  for (const ch of match[1].toUpperCase()) col = col * 26 + ch.charCodeAt(0) - 64;
-  const r = Number(match[2]) - 1;
-  return r < 10000 && col <= 256 ? { r, c: col - 1 } : null;
+  for (const ch of value.replace(/^\$/, '').toUpperCase()) col = col * 26 + ch.charCodeAt(0) - 64;
+  return col <= MAX_COLUMNS ? col - 1 : null;
+}
+export function parseRow(value: string) {
+  if (!/^\$?[1-9]\d*$/.test(value)) return null;
+  const row = Number(value.replace(/^\$/, ''));
+  return row <= MAX_ROWS ? row - 1 : null;
+}
+export function parseAddress(value: string): { r: number; c: number } | null {
+  const match = /^(\$?[A-Z]{1,3})(\$?[1-9]\d*)$/i.exec(value.trim());
+  if (!match) return null;
+  const c = parseColumn(match[1]), r = parseRow(match[2]);
+  return c === null || r === null ? null : { r, c };
 }
 export function sheetSelection(activeCell: string, sqref: string): SheetSelection | undefined {
   const active = parseAddress(activeCell);
@@ -115,22 +138,37 @@ export function sheetSelection(activeCell: string, sqref: string): SheetSelectio
 interface FormulaRef {
   qualifier: string;
   address: string;
+  kind: 'cell' | 'row' | 'col';
 }
 const sheetPrefix = /(?:'(?:[^']|'')+'|(?:\[[^\]]+\])?[A-Za-z_\u0080-\uFFFF][\w.\u0080-\uFFFF]*)!/.source;
-const formulaErrorToken = new RegExp(`^(?:${sheetPrefix})?(#REF!|#DIV/0!|#VALUE!|#NAME\\?|#N/A|#NUM!|#NULL!)`, 'i');
+const formulaErrorToken = new RegExp(`^(?:${sheetPrefix})?(#SPILL!|#CALC!|#REF!|#DIV/0!|#VALUE!|#NAME\\?|#N/A|#NUM!|#NULL!)`, 'i');
 const a1Token = `(${sheetPrefix})?(\\$?[A-Za-z]{1,3}\\$?[1-9]\\d*)(?![\\w.\\u0080-\\uFFFF(])`;
-// Skip quoted text and structured-reference labels, and keep both ends of an A1 range together.
+const axisReference = `(${sheetPrefix})?(\\$?(?:[A-Za-z]{1,3}|[1-9]\\d*))(?![\\w.\\u0080-\\uFFFF(])`;
+const axisRange = `${axisReference}(\\s*:\\s*)${axisReference}`;
+const axisRangeToken = new RegExp('^' + axisRange, 'i');
+function axisReferenceKind(reference: string) {
+  return /^\$?\d/.test(reference) ? 'row' : 'col';
+}
+// Skip quoted text and structured-reference labels, and keep both ends of a range together.
 const formulaAreas = new RegExp(
-  `"(?:[^"]|"")*"|(?<![\\w.\\u0080-\\uFFFF])${a1Token}(?:(\\s*:\\s*)${a1Token})?|\\[[^\\]]*\\]`, 'g'
+  `"(?:[^"]|"")*"|(?<![\\w.\\u0080-\\uFFFF])(?:${a1Token}(?:(\\s*:\\s*)${a1Token})?|${axisRange})|\\[[^\\]]*\\]`, 'g'
 );
 export function mapFormulaAreas(
   formula: string,
   map: (first: FormulaRef, last: FormulaRef | undefined, separator: string) => string | undefined
 ) {
-  return formula.replace(formulaAreas, (token, sheet1, a1, separator, sheet2, a2) => {
-    if (!a1) return token;
-    const last = a2 ? { qualifier: sheet2 || '', address: a2 } : undefined;
-    return map({ qualifier: sheet1 || '', address: a1 }, last, separator || '') ?? token;
+  return formula.replace(formulaAreas, (token, sheet1, a1, separator, sheet2, a2, axisSheet1, axis1, axisSeparator, axisSheet2, axis2) => {
+    if (a1) {
+      const last = a2 ? { qualifier: sheet2 || '', address: a2, kind: 'cell' as const } : undefined;
+      return map({ qualifier: sheet1 || '', address: a1, kind: 'cell' }, last, separator || '') ?? token;
+    }
+    if (axis1) {
+      const kind = axisReferenceKind(axis1);
+      if (axisReferenceKind(axis2) !== kind) return token;
+      return map({ qualifier: axisSheet1 || '', address: axis1, kind },
+        { qualifier: axisSheet2 || '', address: axis2, kind }, axisSeparator) ?? token;
+    }
+    return token;
   });
 }
 const sheetQualifiers = new RegExp(
@@ -169,16 +207,25 @@ export function updateSheetReferences(sheets: Sheet[], previous: string, replace
 export function shiftFormula(value: string, dr: number, dc: number) {
   if (!value.startsWith('=')) return value;
   function shift(ref: FormulaRef) {
+    if (ref.kind !== 'cell') {
+      const row = ref.kind === 'row', fixed = ref.address.startsWith('$');
+      const coord = row ? parseRow(ref.address) : parseColumn(ref.address);
+      if (coord === null) return ref.qualifier + ref.address;
+      const moved = coord + (fixed ? 0 : row ? dr : dc);
+      if (moved < 0 || moved >= (row ? MAX_ROWS : MAX_COLUMNS)) return '#REF!';
+      return ref.qualifier + (fixed ? '$' : '') + (row ? moved + 1 : colName(moved));
+    }
     const coord = parseAddress(ref.address);
     if (!coord) return ref.qualifier + ref.address;
     const fixedCol = ref.address.startsWith('$'), fixedRow = /\$\d+$/.test(ref.address);
     const r = coord.r + (fixedRow ? 0 : dr), c = coord.c + (fixedCol ? 0 : dc);
-    if (r < 0 || c < 0 || r > 9999 || c > 255) return '#REF!';
+    if (r < 0 || c < 0 || r >= MAX_ROWS || c >= MAX_COLUMNS) return '#REF!';
     return ref.qualifier + (fixedCol ? '$' : '') + colName(c) + (fixedRow ? '$' : '') + (r + 1);
   }
-  return mapFormulaAreas(value, (first, last, separator) =>
-    shift(first) + (last ? separator + shift(last) : '')
-  );
+  return mapFormulaAreas(value, (first, last, separator) => {
+    const left = shift(first), right = last && shift(last);
+    return left === '#REF!' || right === '#REF!' ? '#REF!' : left + (right ? separator + right : '');
+  });
 }
 export function parseDelimited(source: string, delimiter = ','): string[][] {
   const rows: string[][] = [[]];
@@ -247,6 +294,7 @@ export function validateWorkbook(input: unknown): Workbook {
     throw new Error('工作簿格式不正确');
   let count = 0;
   const names = new Set<string>();
+  const tableNames = new Set<string>();
   const sheets = data.sheets.map((sheet, index): Sheet => {
     if (!sheet || typeof sheet !== 'object' || !sheet.cells || typeof sheet.cells !== 'object')
       throw new Error('工作表格式不正确');
@@ -266,17 +314,17 @@ export function validateWorkbook(input: unknown): Workbook {
     for (const [key, raw] of Object.entries(sheet.cells)) {
       if (!/^\d+,\d+$/.test(key)) continue;
       const [r, c] = key.split(',').map(Number);
-      if (r > 9999 || c > 255) throw new Error('支持最多 10000 行、256 列');
-      if (++count > 100000) throw new Error('工作簿最多支持 100000 个非空单元格');
+      if (r >= MAX_ROWS || c >= MAX_COLUMNS) throw new Error('单元格地址超出 Excel 工作表范围');
+      if (++count > MAX_STORED_CELLS) throw new Error('工作簿最多支持 100000 个非空单元格');
       const cell = normalizeCell(raw);
       if (cell) cells[key] = cell;
     }
     const widths: Record<number, number> = {},
       heights: Record<number, number> = {};
     for (const [key, val] of Object.entries(sheet.widths || {}))
-      if (+key >= 0 && +key < 256 && Number.isFinite(+val)) widths[+key] = Math.min(500, Math.max(40, +val));
+      if (+key >= 0 && +key < MAX_COLUMNS && Number.isFinite(+val)) widths[+key] = Math.min(500, Math.max(40, +val));
     for (const [key, val] of Object.entries(sheet.heights || {}))
-      if (+key >= 0 && +key < 10000 && Number.isFinite(+val))
+      if (+key >= 0 && +key < MAX_ROWS && Number.isFinite(+val))
         heights[+key] = Math.min(400, Math.max(22, +val));
     const merges: Merge[] = [];
     for (const item of (Array.isArray(sheet.merges) ? sheet.merges : []).slice(0, 1000)) {
@@ -286,22 +334,39 @@ export function validateWorkbook(input: unknown): Workbook {
         item.c < 0 ||
         item.er < item.r ||
         item.ec < item.c ||
-        item.er > 9999 ||
-        item.ec > 255
+        item.er >= MAX_ROWS ||
+        item.ec >= MAX_COLUMNS
       )
         continue;
       if (!merges.some((m) => item.r <= m.er && item.er >= m.r && item.c <= m.ec && item.ec >= m.c))
         merges.push({ ...item });
     }
-    const result: Sheet = { name, cells, widths, heights, merges };
+    const result: Sheet = { name, cells, widths, heights, merges, ...validatedRules(sheet.validations, sheet.conditionalRules) };
+    const pivot = validatePivot(sheet.pivot);
+    if (pivot) result.pivot = pivot;
+    const tables = validTables(sheet.tables, tableNames, merges);
+    if (tables) result.tables = tables;
+    const charts = validCharts(sheet.charts);
+    if (charts) result.charts = charts;
+    const print = sheet.print;
+    if (print) {
+      const rows = print.titleRows;
+      result.print = {
+        area: print.area && isCellArea(print.area) ? print.area : undefined,
+        titleRows: Array.isArray(rows) && rows.length === 2 && rows.every(Number.isInteger) &&
+          rows[0] >= 0 && rows[1] >= rows[0] && rows[1] < MAX_ROWS ? rows : undefined,
+        fitWidth: print.fitWidth === true || undefined,
+        landscape: print.landscape === true || undefined,
+      };
+    }
     const filter = validFilter(sheet.autoFilter);
     if (filter) result.autoFilter = filter;
     if (Array.isArray(sheet.hiddenRows) && sheet.hiddenRows.length)
-      result.hiddenRows = [...new Set(sheet.hiddenRows.filter(r => Number.isInteger(r) && r >= 0 && r < 10000))];
+      result.hiddenRows = [...new Set(sheet.hiddenRows.filter(r => Number.isInteger(r) && r >= 0 && r < MAX_ROWS))];
     if (sheet.state === 'hidden' || sheet.state === 'veryHidden') result.state = sheet.state;
-    if (Number.isInteger(sheet.frozenRows) && sheet.frozenRows! > 0 && sheet.frozenRows! < 10000)
+    if (Number.isInteger(sheet.frozenRows) && sheet.frozenRows! > 0 && sheet.frozenRows! < MAX_ROWS)
       result.frozenRows = sheet.frozenRows;
-    if (Number.isInteger(sheet.frozenCols) && sheet.frozenCols! > 0 && sheet.frozenCols! < 256)
+    if (Number.isInteger(sheet.frozenCols) && sheet.frozenCols! > 0 && sheet.frozenCols! < MAX_COLUMNS)
       result.frozenCols = sheet.frozenCols;
     if (sheet.showGridLines === false) result.showGridLines = false;
     if (sheet.showFormulas === true) result.showFormulas = true;
@@ -329,22 +394,29 @@ export function validateWorkbook(input: unknown): Workbook {
   return book;
 }
 
-type Scalar = string | number | boolean;
-// An empty reference is distinct from a formula or text cell containing an empty string.
-type CellValue = Scalar | undefined;
-type Value = CellValue | CellValue[];
-type Token = { kind: 'number' | 'string' | 'ref' | 'name' | 'op' | 'error'; value: string };
+type Value = CellValue | FormulaArray;
+type ReferenceArea = Merge & { sheet: number };
+const compactRangeSize = 4096;
+type AxisNode = { kind: 'axis'; first: FormulaRef; last: FormulaRef };
+type NameNode = { kind: 'name'; value: string; offset: number };
+type Token = { kind: 'number' | 'string' | 'ref' | 'op' | 'error'; value: string }
+  | NameNode | AxisNode | { kind: 'table'; value: string; selector: string };
 type Node =
   | { kind: 'literal'; value: Scalar }
   | { kind: 'error'; value: string }
   | { kind: 'ref'; value: string }
+  | NameNode
+  | AxisNode
+  | { kind: 'table'; value: string; selector: string }
+  | { kind: 'array'; rows: Node[][] }
+  | { kind: 'omitted' }
+  | { kind: 'spill'; value: Node }
   | { kind: 'range'; left: Node; right: Node }
   | { kind: 'unary'; op: string; value: Node }
   | { kind: 'binary'; op: string; left: Node; right: Node }
   | { kind: 'call'; name: string; args: Node[] };
-class FormulaError extends Error {}
 function isReference(node: Node) {
-  return node.kind === 'ref' || node.kind === 'range' || (node.kind === 'call' && node.name === 'INDEX');
+  return node.kind === 'ref' || node.kind === 'axis' || node.kind === 'table' || node.kind === 'spill' || node.kind === 'range' || (node.kind === 'call' && node.name === 'INDEX');
 }
 function tokenize(text: string): Token[] {
   const tokens: Token[] = [];
@@ -369,8 +441,26 @@ function tokenize(text: string): Token[] {
       input = input.slice(error[0].length);
       continue;
     }
+    const axis = axisRangeToken.exec(input);
+    if (axis) {
+      const [source, sheet1, first, , sheet2, last] = axis;
+      const kind = axisReferenceKind(first);
+      if (axisReferenceKind(last) !== kind) throw new FormulaError('#REF!');
+      tokens.push({ kind: 'axis', first: { qualifier: sheet1 || '', address: first, kind },
+        last: { qualifier: sheet2 || '', address: last, kind } });
+      input = input.slice(source.length);
+      continue;
+    }
+    const table = /^(?:[\p{L}_\\][\p{L}\p{N}_.\\]*)?(?=\[)/u.exec(input);
+    if (table) {
+      const end = tableSelectorEnd(input, table[0].length);
+      if (end < 0) throw new FormulaError('#VALUE!');
+      tokens.push({ kind: 'table', value: table[0], selector: input.slice(table[0].length, end) });
+      input = input.slice(end);
+      continue;
+    }
     const reference =
-      /^(?:(?:'(?:[^']|'')+'|[A-Za-z_\u4e00-\u9fff][\w.\u4e00-\u9fff]*)!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*(?![\w.])/i.exec(
+      /^(?:(?:'(?:[^']|'')+'|[A-Za-z_\u4e00-\u9fff][\w.\u4e00-\u9fff]*)!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*(?![\w.(])/i.exec(
         input
       );
     if (reference) {
@@ -384,13 +474,13 @@ function tokenize(text: string): Token[] {
       input = input.slice(num[0].length);
       continue;
     }
-    const name = /^[A-Za-z_][A-Za-z_0-9.]*/.exec(input);
+    const name = /^[\p{L}_\\][\p{L}\p{N}_.\\]*/u.exec(input);
     if (name) {
-      tokens.push({ kind: 'name', value: name[0].toUpperCase() });
+      tokens.push({ kind: 'name', value: name[0].toUpperCase().replace(/^_XLPM\./, ''), offset: text.length - input.length });
       input = input.slice(name[0].length);
       continue;
     }
-    const op = /^(?:<=|>=|<>|[+\-*/^&=<>():,;%])/.exec(input);
+    const op = /^(?:<=|>=|<>|[+\-*/^&=<>():,;%#@{}])/.exec(input);
     if (!op) throw new FormulaError('#NAME?');
     tokens.push({ kind: 'op', value: op[0] });
     input = input.slice(op[0].length);
@@ -401,21 +491,43 @@ function parseFormula(text: string): Node {
   const tokens = tokenize(text);
   let pos = 0,
     depth = 0;
-  const peek = () => tokens[pos]?.kind === 'op' ? tokens[pos].value : '';
+  const peek = () => {
+    const token = tokens[pos];
+    return token?.kind === 'op' ? token.value : '';
+  };
+  function expectOperator(expected: string) {
+    if (peek() !== expected) throw new FormulaError('#VALUE!');
+    pos++;
+  }
   function primary(withSuffix = true): Node {
     if (++depth > 80) throw new FormulaError('#VALUE!');
     const token = tokens[pos++];
     let node: Node;
     if (!token) throw new FormulaError('#VALUE!');
-    if (token.kind === 'op' && (token.value === '+' || token.value === '-'))
+    if (token.kind === 'op' && (token.value === '+' || token.value === '-' || token.value === '@'))
       node = { kind: 'unary', op: token.value, value: primary() };
     else if (token.kind === 'number') node = { kind: 'literal', value: Number(token.value) };
     else if (token.kind === 'string') node = { kind: 'literal', value: token.value };
     else if (token.kind === 'error') node = { kind: 'error', value: token.value };
     else if (token.kind === 'ref') node = { kind: 'ref', value: token.value };
+    else if (token.kind === 'table' || token.kind === 'axis') node = token;
+    else if (token.value === '{') {
+      const rows: Node[][] = [[]];
+      do {
+        rows[rows.length - 1].push(expression(0));
+        if (peek() === '}') break;
+        const separator = peek();
+        pos++;
+        if (separator === ';') rows.push([]);
+        else if (separator !== ',') throw new FormulaError('#VALUE!');
+      } while (true);
+      expectOperator('}');
+      if (rows.some(row => row.length !== rows[0].length)) throw new FormulaError('#VALUE!');
+      node = { kind: 'array', rows };
+    }
     else if (token.value === '(') {
       node = expression(0);
-      if (tokens[pos++]?.value !== ')') throw new FormulaError('#VALUE!');
+      expectOperator(')');
     } else if (token.kind === 'name' && (token.value === 'TRUE' || token.value === 'FALSE') && peek() !== '(')
       node = { kind: 'literal', value: token.value === 'TRUE' };
     else if (token.kind === 'name' && peek() === '(') {
@@ -424,13 +536,18 @@ function parseFormula(text: string): Node {
       if (peek() !== ')')
         do {
           const omitted = peek() === ',' || peek() === ';' || peek() === ')';
-          args.push(omitted ? { kind: 'literal', value: 0 } : expression(0));
+          args.push(omitted ? { kind: 'omitted' } : expression(0));
           if (peek() !== ',' && peek() !== ';') break;
           pos++;
         } while (true);
-      if (tokens[pos++]?.value !== ')') throw new FormulaError('#VALUE!');
-      node = { kind: 'call', name: token.value, args };
-    } else throw new FormulaError('#NAME?');
+      expectOperator(')');
+      node = { kind: 'call', name: formulaFunctionName(token.value), args };
+    } else if (token.kind === 'name') node = token;
+    else throw new FormulaError('#NAME?');
+    if (withSuffix && peek() === '#') {
+      pos++;
+      node = { kind: 'spill', value: node };
+    }
     if (withSuffix && peek() === ':') {
       pos++;
       node = { kind: 'range', left: node, right: primary(false) };
@@ -459,8 +576,9 @@ function parseFormula(text: string): Node {
   function expression(min: number): Node {
     let left = primary();
     while (peek() && priority[peek()] >= min) {
-      const op = tokens[pos++].value,
-        right = expression(priority[op] + (op === '^' ? 0 : 1));
+      const op = peek();
+      pos++;
+      const right = expression(priority[op] + (op === '^' ? 0 : 1));
       left = { kind: 'binary', op, left, right };
     }
     return left;
@@ -469,6 +587,74 @@ function parseFormula(text: string): Node {
   if (pos < tokens.length) throw new FormulaError('#VALUE!');
   return result;
 }
+// Refresh foreign caches only for simple scalar operations. More complex formulas remain available
+// to the editor, but their previous value alone cannot establish Excel-compatible evaluation.
+const cacheFunctions = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'COUNTA', 'COUNTBLANK', 'ABS']);
+export function canRefreshFormulaCache(formula: string) {
+  function supported(node: Node, allowRange = false): boolean {
+    switch (node.kind) {
+      case 'literal':
+      case 'ref': return true;
+      case 'axis': return allowRange;
+      case 'range': return allowRange && node.left.kind === 'ref' && node.right.kind === 'ref';
+      case 'unary': return supported(node.value);
+      case 'binary': return supported(node.left) && supported(node.right);
+      case 'call': return cacheFunctions.has(node.name) && node.args.every(arg => supported(arg, node.name !== 'ABS'));
+      default: return false;
+    }
+  }
+  try {
+    return supported(parseFormula(formula.slice(1)));
+  } catch {
+    return false;
+  }
+}
+
+export function exportFormulaSyntax(value: string) {
+  let formula = value.replace(/^=/, '');
+  if (/\bLET\s*\(/i.test(formula)) {
+    const offsets = new Set<number>();
+    function qualify(node: NameNode) {
+      if (formula.slice(node.offset, node.offset + 6).toLowerCase() !== '_xlpm.') offsets.add(node.offset);
+    }
+    function visit(node: Node, names: ReadonlySet<string>) {
+      switch (node.kind) {
+        case 'name':
+          if (names.has(node.value)) qualify(node);
+          break;
+        case 'call':
+          if (node.name === 'LET') {
+            const local = new Set(names);
+            for (let i = 0; i < node.args.length - 1; i += 2) {
+              const binding = node.args[i];
+              if (binding.kind !== 'name') return;
+              qualify(binding);
+              visit(node.args[i + 1], local);
+              local.add(binding.value);
+            }
+            if (node.args.length) visit(node.args[node.args.length - 1], local);
+          } else node.args.forEach(arg => visit(arg, names));
+          break;
+        case 'array': node.rows.forEach(row => row.forEach(item => visit(item, names))); break;
+        case 'binary':
+        case 'range':
+          visit(node.left, names);
+          visit(node.right, names);
+          break;
+        case 'spill':
+        case 'unary': visit(node.value, names); break;
+      }
+    }
+    try {
+      visit(parseFormula(formula), new Set());
+      // Keep offsets stable while inserting the parameter namespace.
+      for (const offset of [...offsets].sort((a, b) => b - a))
+        formula = formula.slice(0, offset) + '_xlpm.' + formula.slice(offset);
+    } catch { /* Preserve the text of formulas our parser cannot interpret. */ }
+  }
+  return prefixFutureFunctions(formula);
+}
+
 export function cellFromInput(previous: CellData | undefined, input: string, date1904 = false): CellData {
   const cell: CellData = { ...previous, v: input };
   delete cell.type;
@@ -521,28 +707,115 @@ export function cellFromInput(previous: CellData | undefined, input: string, dat
   return cell;
 }
 
-export const cellErrorCode = /^#(?:REF!|VALUE!|DIV\/0!|N\/A|NAME\?|NUM!|NULL!|CYCLE!)$/i;
+export const cellErrorCode = /^#(?:REF!|VALUE!|DIV\/0!|N\/A|NAME\?|NUM!|NULL!|CYCLE!|CALC!|SPILL!)$/i;
 export function makeEvaluator(workbook: Workbook) {
   const cache = new Map<string, Scalar | FormulaError>(),
     visiting = new Set<string>();
   const formulaLinks = new Map<string, CellLink>();
-  let budget = 100000;
-  function refParts(ref: string, sheet: number) {
-    const split = ref.lastIndexOf('!');
-    let name = '';
-    if (split >= 0) {
-      name = ref.slice(0, split).replace(/^'|'$/g, '').replace(/''/g, "'");
-      sheet = workbook.sheets.findIndex((s) => s.name.toLowerCase() === name.toLowerCase());
-    }
-    const coord = parseAddress(ref.slice(split + 1));
-    if (!coord || sheet < 0) throw new FormulaError('#REF!');
-    return { sheet, ...coord };
+  const subtotalHidden = new Map<number, Set<number>>();
+  const readingFilters = new Set<number>();
+  const spillAreas = workbook.sheets.map(() => new Map<string, Merge>());
+  const spillCells = workbook.sheets.map(() => new Map<string, {
+    anchor: { r: number; c: number };
+    value: Scalar | FormulaError;
+  }>());
+  const candidates = workbook.sheets.map(sheet => Object.entries(sheet.cells).flatMap(([key, cell]) => {
+    if (!isFormulaCell(cell) || !isDynamicFormula(cell.v)) return [];
+    const [r, c] = key.split(',').map(Number);
+    return [{ r, c, key }];
+  }).sort((a, b) => a.r - b.r || a.c - b.c));
+  class PendingSpill extends Error {}
+  let prepared = false, preparing = false, speculative = 0, budget = MAX_OPERATION_CELLS;
+  let names = new Map<string, Value>();
+  let context: { sheet: number; r: number; c: number; selfReads: Set<string> } | undefined;
+  function consume(amount = 1) {
+    budget -= amount;
+    if (budget < 0) throw new FormulaError('#NUM!');
   }
-  function rangeBounds(node: Node, sheet: number): Merge & { sheet: number } {
+  function prepareSpills() {
+    if (prepared || preparing) return;
+    preparing = true;
+    try {
+      for (const [sheet, items] of candidates.entries())
+        for (const { r, c } of items) resultAt(sheet, r, c);
+      prepared = true;
+    } finally {
+      preparing = false;
+    }
+  }
+  function findSpill(sheet: number, r: number, c: number) {
+    const key = cellKey(r, c), claims = spillCells[sheet];
+    if (claims?.has(key)) return claims.get(key);
+    if (prepared || !claims) return;
+    for (const item of candidates[sheet]) {
+      if (item.r > r) break;
+      const anchor = sheet + '!' + item.key;
+      if (item.c > c || cache.has(anchor)) continue;
+      if (visiting.has(anchor)) {
+        const current = context?.sheet === sheet && context.r === item.r && context.c === item.c;
+        if (current) context?.selfReads.add(key);
+        // Any value here depends on an earlier formula whose output range isn't known yet.
+        // Don't cache a calculation that we started only to check whether it owns this cell.
+        else if (speculative) throw new PendingSpill();
+        continue;
+      }
+      trySpill(sheet, item);
+      if (claims.has(key)) return claims.get(key);
+    }
+  }
+  function trySpill(sheet: number, anchor: { r: number; c: number }) {
+    speculative++;
+    try {
+      resultAt(sheet, anchor.r, anchor.c);
+    } catch (error) {
+      if (!(error instanceof PendingSpill)) throw error;
+    } finally {
+      speculative--;
+    }
+  }
+  function sheetIndex(qualifier: string, fallback: number) {
+    if (!qualifier) return fallback;
+    const name = qualifier.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'");
+    const sheet = workbook.sheets.findIndex(owner => owner.name.toLowerCase() === name.toLowerCase());
+    if (sheet < 0) throw new FormulaError('#REF!');
+    return sheet;
+  }
+  function refParts(ref: string, sheet: number) {
+    const split = ref.lastIndexOf('!') + 1;
+    const coord = parseAddress(ref.slice(split));
+    if (!coord) throw new FormulaError('#REF!');
+    return { sheet: sheetIndex(ref.slice(0, split), sheet), ...coord };
+  }
+  function rangeBounds(node: Node, sheet: number): ReferenceArea {
     if (node.kind === 'error') throw new FormulaError(node.value);
     if (node.kind === 'ref') {
       const ref = refParts(node.value, sheet);
       return { ...ref, er: ref.r, ec: ref.c };
+    }
+    if (node.kind === 'axis') {
+      const owner = sheetIndex(node.first.qualifier, sheet);
+      if (sheetIndex(node.last.qualifier, owner) !== owner) throw new FormulaError('#REF!');
+      const row = node.first.kind === 'row', parse = row ? parseRow : parseColumn;
+      const start = parse(node.first.address), end = parse(node.last.address);
+      if (start === null || end === null) throw new FormulaError('#REF!');
+      return row
+        ? { sheet: owner, r: Math.min(start, end), c: 0, er: Math.max(start, end), ec: MAX_COLUMNS - 1 }
+        : { sheet: owner, r: 0, c: Math.min(start, end), er: MAX_ROWS - 1, ec: Math.max(start, end) };
+    }
+    if (node.kind === 'name' || node.kind === 'table') {
+      const bounds = resolveTableReference(workbook, sheet, context?.r, node.value,
+        node.kind === 'table' ? node.selector : '', context?.c);
+      if (!bounds) throw new FormulaError(node.kind === 'name' ? '#NAME?' : '#REF!');
+      return bounds;
+    }
+    if (node.kind === 'spill') {
+      const anchor = rangeBounds(node.value, sheet);
+      if (anchor.er !== anchor.r || anchor.ec !== anchor.c) throw new FormulaError('#REF!');
+      const result = resultAt(anchor.sheet, anchor.r, anchor.c);
+      if (result instanceof FormulaError) throw result;
+      const area = spillAreas[anchor.sheet].get(cellKey(anchor.r, anchor.c));
+      if (!area) throw new FormulaError('#REF!');
+      return { ...area, sheet: anchor.sheet };
     }
     if (node.kind === 'range') {
       const start = rangeBounds(node.left, sheet);
@@ -573,19 +846,46 @@ export function makeEvaluator(workbook: Workbook) {
     if (col) area.c = area.ec = area.c + col - 1;
     return area;
   }
+  function cellIsEmpty(sheet: number, r: number, c: number) {
+    return isBlankCell(workbook.sheets[sheet].cells[cellKey(r, c)]) && !findSpill(sheet, r, c);
+  }
   function referenceValue(sheet: number, r: number, c: number): CellValue {
-    return isBlankCell(workbook.sheets[sheet].cells[cellKey(r, c)]) ? undefined : read(sheet, r, c);
+    return cellIsEmpty(sheet, r, c) ? undefined : read(sheet, r, c);
   }
-  function rangeValues(area: ReturnType<typeof rangeBounds>): CellValue[] {
-    const values: CellValue[] = [];
+  function visitPopulated(area: ReferenceArea, visit: (r: number, c: number) => void) {
+    const { sheet, r, c, er, ec } = area;
+    if (rangeSize(area) <= compactRangeSize) {
+      for (let row = r; row <= er; row++)
+        for (let col = c; col <= ec; col++)
+          if (!cellIsEmpty(sheet, row, col)) visit(row, col);
+      return;
+    }
+    // Only inspect stored cells and known spill results. Excel ranges can cover billions of coordinates.
+    if (!prepared) for (const anchor of candidates[sheet]) {
+      if (anchor.r > er) break;
+      const key = sheet + '!' + anchor.key;
+      if (anchor.c <= ec && !cache.has(key) && !visiting.has(key)) trySpill(sheet, anchor);
+    }
+    const cells = workbook.sheets[sheet].cells;
+    const populated = new Set([...Object.keys(cells), ...spillCells[sheet].keys()]);
+    for (const key of populated) {
+      const separator = key.indexOf(',');
+      const row = Number(key.slice(0, separator)), col = Number(key.slice(separator + 1));
+      if (row < r || row > er || col < c || col > ec) continue;
+      if (!isBlankCell(cells[key]) || spillCells[sheet].has(key)) visit(row, col);
+    }
+  }
+  function rangeValues(area: ReturnType<typeof rangeBounds>): FormulaArray {
+    const width = area.ec - area.c + 1;
+    consume(width * (area.er - area.r + 1));
+    const values: FormulaArray['values'] = [];
     for (let r = area.r; r <= area.er; r++)
-      for (let c = area.c; c <= area.ec; c++) {
-        if (--budget < 0) throw new FormulaError('#NUM!');
-        values.push(referenceValue(area.sheet, r, c));
-      }
-    return values;
+      for (let c = area.c; c <= area.ec; c++)
+        values.push(cellIsEmpty(area.sheet, r, c) ? undefined : resultAt(area.sheet, r, c));
+    return { width, values };
   }
-  const firstValue = (value: Value): CellValue => Array.isArray(value) ? value[0] : value;
+  const asArray = (value: Value): FormulaArray => isArrayValue(value) ? value : { width: 1, values: [value] };
+  const firstValue = (value: Value): CellValue => isArrayValue(value) ? unwrapValue(value.values[0]) : value;
   const scalar = (value: Value): Scalar => firstValue(value) ?? 0;
   function number(value: Value): number {
     const raw = scalar(value);
@@ -596,6 +896,47 @@ export function makeEvaluator(workbook: Workbook) {
   function checkedText<T>(value: T | null): T {
     if (value === null) throw new FormulaError('#VALUE!');
     return value;
+  }
+  function binaryValue(op: string, l: CellValue, r: CellValue): Scalar {
+    const sl = l ?? 0,
+      sr = r ?? 0;
+    if (op === '&') return checkedText(joinText([l, r]));
+    if (['=', '<>', '<', '>', '<=', '>='].includes(op)) {
+      const left = l ?? (typeof sr === 'string' ? '' : typeof sr === 'boolean' ? false : 0);
+      const right = r ?? (typeof sl === 'string' ? '' : typeof sl === 'boolean' ? false : 0);
+      const a = typeof left === 'string' ? left.toLowerCase() : left;
+      const b = typeof right === 'string' ? right.toLowerCase() : right;
+      switch (op) {
+        case '=':
+          return a === b;
+        case '<>':
+          return a !== b;
+        case '<':
+          return a < b;
+        case '>':
+          return a > b;
+        case '<=':
+          return a <= b;
+        default:
+          return a >= b;
+      }
+    }
+    const a = number(l),
+      b = number(r);
+    switch (op) {
+      case '+':
+        return a + b;
+      case '-':
+        return a - b;
+      case '*':
+        return a * b;
+      case '/':
+        if (b === 0) throw new FormulaError('#DIV/0!');
+        return a / b;
+      case '^':
+        return a ** b;
+    }
+    throw new FormulaError('#VALUE!');
   }
   function evaluate(node: Node, sheet: number, linkCell?: string): Value {
     if (--budget < 0) throw new FormulaError('#NUM!');
@@ -608,56 +949,46 @@ export function makeEvaluator(workbook: Workbook) {
         const ref = refParts(node.value, sheet);
         return referenceValue(ref.sheet, ref.r, ref.c);
       }
+      case 'omitted':
+        return undefined;
+      case 'array': {
+        const values: FormulaArray['values'] = [];
+        for (const row of node.rows) for (const item of row) {
+          try { values.push(firstValue(evaluate(item, sheet))); }
+          catch (error) {
+            if (!(error instanceof FormulaError)) throw error;
+            values.push(error);
+          }
+        }
+        return { width: node.rows[0].length, values };
+      }
+      case 'name':
+        if (names.has(node.value)) return names.get(node.value);
+        return rangeValues(rangeBounds(node, sheet));
+      case 'table':
+      case 'axis':
+      case 'spill':
       case 'range':
         return rangeValues(rangeBounds(node, sheet));
       case 'unary': {
-        const val = number(evaluate(node.value, sheet));
-        return node.op === '-' ? -val : node.op === '%' ? val / 100 : val;
+        const result = evaluate(node.value, sheet);
+        if (node.op === '@') return firstValue(result);
+        const transform = (value: CellValue) => {
+          const val = number(value);
+          return node.op === '-' ? -val : node.op === '%' ? val / 100 : val;
+        };
+        return isArrayValue(result) ? mapArray(result, transform) : transform(result);
       }
       case 'binary': {
-        const l = evaluate(node.left, sheet),
-          r = evaluate(node.right, sheet);
-        const sl = scalar(l),
-          sr = scalar(r);
-        if (node.op === '&') return checkedText(joinText([firstValue(l), firstValue(r)]));
-        if (['=', '<>', '<', '>', '<=', '>='].includes(node.op)) {
-          const left = firstValue(l) ?? (typeof sr === 'string' ? '' : typeof sr === 'boolean' ? false : 0);
-          const right = firstValue(r) ?? (typeof sl === 'string' ? '' : typeof sl === 'boolean' ? false : 0);
-          const a = typeof left === 'string' ? left.toLowerCase() : left;
-          const b = typeof right === 'string' ? right.toLowerCase() : right;
-          switch (node.op) {
-            case '=':
-              return a === b;
-            case '<>':
-              return a !== b;
-            case '<':
-              return a < b;
-            case '>':
-              return a > b;
-            case '<=':
-              return a <= b;
-            default:
-              return a >= b;
-          }
-        }
-        const a = number(l),
-          b = number(r);
-        switch (node.op) {
-          case '+':
-            return a + b;
-          case '-':
-            return a - b;
-          case '*':
-            return a * b;
-          case '/':
-            if (b === 0) throw new FormulaError('#DIV/0!');
-            return a / b;
-          case '^':
-            return a ** b;
-        }
-        throw new FormulaError('#VALUE!');
+        const left = evaluate(node.left, sheet), right = evaluate(node.right, sheet);
+        if (isArrayValue(left) || isArrayValue(right))
+          return combineArrays(asArray(left), asArray(right), (a, b) => binaryValue(node.op, a, b), consume);
+        return binaryValue(node.op, left, right);
       }
       case 'call': {
+        if (node.name === 'SUBTOTAL') return subtotal(node.args, sheet);
+        if (['XLOOKUP', 'FILTER', 'UNIQUE', 'SORT', 'LET', 'ANCHORARRAY', 'SINGLE'].includes(node.name))
+          return dynamicFunction(node, sheet, linkCell);
         if (['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISNONTEXT', 'ISLOGICAL', 'ISERROR', 'ISERR', 'ISNA'].includes(node.name))
           return checkType(node, sheet);
         if (node.name === 'HYPERLINK') {
@@ -707,7 +1038,8 @@ export function makeEvaluator(workbook: Workbook) {
           if (node.args.length !== 2) throw new FormulaError('#VALUE!');
           try {
             return evaluate(node.args[0], sheet, linkCell);
-          } catch {
+          } catch (error) {
+            if (!(error instanceof FormulaError)) throw error;
             return evaluate(node.args[1], sheet, linkCell);
           }
         }
@@ -715,18 +1047,13 @@ export function makeEvaluator(workbook: Workbook) {
           return aggregateIf(node, sheet);
         if (node.name === 'MATCH' || node.name === 'VLOOKUP' || node.name === 'HLOOKUP')
           return lookup(node, sheet);
-        const values = node.args.map((arg) => evaluate(arg, sheet)).flat();
-        const nums = values.filter((v) => typeof v === 'number') as number[];
+        if (node.name === 'SUM' || node.name === 'AVERAGE' || node.name === 'MIN' || node.name === 'MAX')
+          return aggregate(node.name, node.args, sheet);
+        const values = node.args.flatMap(arg => {
+          const value = evaluate(arg, sheet);
+          return isArrayValue(value) ? value.values.map(unwrapValue) : [value];
+        });
         switch (node.name) {
-          case 'SUM':
-            return nums.reduce((a, b) => a + b, 0);
-          case 'AVERAGE':
-            if (!nums.length) throw new FormulaError('#DIV/0!');
-            return nums.reduce((a, b) => a + b, 0) / nums.length;
-          case 'MIN':
-            return nums.length ? Math.min(...nums) : 0;
-          case 'MAX':
-            return nums.length ? Math.max(...nums) : 0;
           case 'ABS':
             return Math.abs(number(values[0] ?? 0));
           case 'ROUND': {
@@ -747,6 +1074,196 @@ export function makeEvaluator(workbook: Workbook) {
         }
       }
     }
+  }
+  function dynamicFunction(node: Extract<Node, { kind: 'call' }>, sheet: number, linkCell?: string): Value {
+    const { name, args } = node;
+    const has = (index: number) => args[index] && args[index].kind !== 'omitted';
+    const arg = (index: number) => evaluate(args[index], sheet);
+    const optionalNumber = (index: number, fallback: number) => has(index) ? number(arg(index)) : fallback;
+    const optionalBoolean = (index: number) => {
+      if (!has(index)) return false;
+      const value = scalar(arg(index));
+      if (typeof value !== 'string') return Boolean(value);
+      if (/^(true|false)$/i.test(value)) return value.toUpperCase() === 'TRUE';
+      throw new FormulaError('#VALUE!');
+    };
+    const arity = (min: number, max = min) => {
+      if (args.length < min || args.length > max) throw new FormulaError('#VALUE!');
+    };
+    switch (name) {
+      case 'ANCHORARRAY':
+        arity(1);
+        return rangeValues(rangeBounds({ kind: 'spill', value: args[0] }, sheet));
+      case 'SINGLE':
+        arity(1);
+        return firstValue(arg(0));
+      case 'FILTER': {
+        arity(2, 3);
+        if (!has(0) || !has(1)) throw new FormulaError('#VALUE!');
+        const result = filterArray(asArray(arg(0)), asArray(arg(1)));
+        if (result) return result;
+        if (has(2)) return asArray(arg(2));
+        throw new FormulaError('#CALC!');
+      }
+      case 'UNIQUE':
+        arity(1, 3);
+        if (!has(0)) throw new FormulaError('#VALUE!');
+        return uniqueArray(asArray(arg(0)), optionalBoolean(1), optionalBoolean(2));
+      case 'SORT':
+        arity(1, 4);
+        if (!has(0)) throw new FormulaError('#VALUE!');
+        return sortArray(asArray(arg(0)), optionalNumber(1, 1), optionalNumber(2, 1), optionalBoolean(3));
+      case 'XLOOKUP': {
+        arity(3, 6);
+        if (!has(1) || !has(2)) throw new FormulaError('#VALUE!');
+        const needle = firstValue(arg(0));
+        const match = optionalNumber(4, 0), order = optionalNumber(5, 1);
+        const lookup = isReference(args[1]) ? rangeBounds(args[1], sheet) : undefined;
+        const output = isReference(args[2]) ? rangeBounds(args[2], sheet) : undefined;
+        const result = lookup && output && Math.max(rangeSize(lookup), rangeSize(output)) > compactRangeSize
+          ? lookupReferences(needle, lookup, output, match, order)
+          : lookupArray(needle, lookup ? rangeValues(lookup) : asArray(arg(1)),
+            output ? rangeValues(output) : asArray(arg(2)), match, order);
+        if (result) return result;
+        if (has(3)) return arg(3);
+        throw new FormulaError('#N/A');
+      }
+      case 'LET': {
+        arity(3, 253);
+        if (args.length % 2 === 0) throw new FormulaError('#VALUE!');
+        const previous = names;
+        names = new Map(previous);
+        try {
+          for (let i = 0; i < args.length - 1; i += 2) {
+            const binding = args[i];
+            if (binding.kind !== 'name' || /^[RC]$|^R\d+C\d+$/i.test(binding.value))
+              throw new FormulaError('#NAME?');
+            names.set(binding.value, arg(i + 1));
+          }
+          return evaluate(args[args.length - 1], sheet, linkCell);
+        } finally {
+          names = previous;
+        }
+      }
+    }
+  }
+  function lookupOffsets(area: ReferenceArea, horizontal: boolean) {
+    const offsets: number[] = [];
+    visitPopulated(area, (r, c) => offsets.push(horizontal ? c - area.c : r - area.r));
+    return offsets.sort((a, b) => a - b);
+  }
+  function lookupReferences(needle: CellValue, axis: ReferenceArea, output: ReferenceArea, match: number, order: number) {
+    const horizontal = axis.ec > axis.c;
+    const length = horizontal ? axis.ec - axis.c + 1 : axis.er - axis.r + 1;
+    if ((horizontal && axis.er > axis.r) ||
+        length !== (horizontal ? output.ec - output.c + 1 : output.er - output.r + 1))
+      throw new FormulaError('#VALUE!');
+    const offsets = lookupOffsets(axis, horizontal);
+    // A blank lookup key only needs the first or last empty position in the scan order.
+    if (needle === undefined && offsets.length < length) {
+      let blank = 0;
+      if (order < 0) {
+        blank = length - 1;
+        for (let i = offsets.length - 1; i >= 0 && offsets[i] === blank; i--) blank--;
+      } else {
+        for (const offset of offsets) {
+          if (offset !== blank) break;
+          blank++;
+        }
+      }
+      offsets.push(blank);
+      offsets.sort((a, b) => a - b);
+    }
+    consume(offsets.length);
+    const values = offsets.map(offset => {
+      const row = axis.r + (horizontal ? 0 : offset), col = axis.c + (horizontal ? offset : 0);
+      return cellIsEmpty(axis.sheet, row, col) ? undefined : resultAt(axis.sheet, row, col);
+    });
+    const located = lookupArray(needle, { width: 1, values }, { width: 1, values: offsets }, match, order);
+    const index = located?.values[0];
+    if (typeof index !== 'number') return;
+    const selected = { ...output };
+    if (horizontal) selected.c = selected.ec = output.c + index;
+    else selected.r = selected.er = output.r + index;
+    return rangeValues(selected);
+  }
+  function aggregate(name: 'SUM' | 'AVERAGE' | 'MIN' | 'MAX', args: Node[], sheet: number) {
+    let sum = 0, count = 0, min = Infinity, max = -Infinity;
+    const collect = (value: CellValue) => {
+      if (typeof value !== 'number') return;
+      count++;
+      sum += value;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    };
+    for (const arg of args) {
+      if (isReference(arg)) {
+        const area = rangeBounds(arg, sheet);
+        visitPopulated(area, (r, c) => {
+          consume();
+          collect(read(area.sheet, r, c));
+        });
+      } else {
+        const value = evaluate(arg, sheet);
+        if (isArrayValue(value)) value.values.forEach(item => collect(unwrapValue(item)));
+        else collect(value);
+      }
+    }
+    if (name === 'MIN') return count ? min : 0;
+    if (name === 'MAX') return count ? max : 0;
+    if (name === 'SUM') return sum;
+    if (!count) throw new FormulaError('#DIV/0!');
+    return sum / count;
+  }
+  function subtotal(args: Node[], sheet: number) {
+    if (args.length < 2 || args.length > 255) throw new FormulaError('#VALUE!');
+    const code = number(evaluate(args[0], sheet)), kind = code > 100 ? code - 100 : code;
+    if (!Number.isInteger(kind) || kind < 1 || kind > 11) throw new FormulaError('#VALUE!');
+    const numbers: number[] = [];
+    let nonempty = 0;
+    for (const arg of args.slice(1)) {
+      const area = rangeBounds(arg, sheet), owner = workbook.sheets[area.sheet];
+      let filtered = subtotalHidden.get(area.sheet);
+      if (!filtered && !readingFilters.has(area.sheet) && (owner.autoFilter || owner.tables?.some(table => table.filterColumns))) {
+        readingFilters.add(area.sheet);
+        try {
+          const evaluator = Object.assign(display, {
+            formatted: formattedValue,
+            isError: (s: number, r: number, c: number) => resultAt(s, r, c) instanceof FormulaError,
+          });
+          filtered = sheetFilterRows(owner, evaluator, area.sheet);
+          subtotalHidden.set(area.sheet, filtered);
+        } finally { readingFilters.delete(area.sheet); }
+      }
+      const manualHidden = code > 100 && owner.hiddenRows ? new Set(owner.hiddenRows) : undefined;
+      visitPopulated(area, (r, c) => {
+        consume();
+        if (filtered?.has(r) || manualHidden?.has(r)) return;
+        const cell = owner.cells[cellKey(r, c)];
+        if (cell && isFormulaCell(cell) && /^=\s*SUBTOTAL\s*\(/i.test(cell.v)) return;
+        nonempty++;
+        const value = resultAt(area.sheet, r, c);
+        if (value instanceof FormulaError && kind !== 2 && kind !== 3) throw value;
+        if (typeof value === 'number') numbers.push(value);
+      });
+    }
+    const count = numbers.length, sum = numbers.reduce((a, b) => a + b, 0);
+    switch (kind) {
+      case 1: if (count) return sum / count; break;
+      case 2: return count;
+      case 3: return nonempty;
+      case 4: return count ? numbers.reduce((a, b) => Math.max(a, b)) : 0;
+      case 5: return count ? numbers.reduce((a, b) => Math.min(a, b)) : 0;
+      case 6: return count ? numbers.reduce((a, b) => a * b, 1) : 0;
+      case 9: return sum;
+      default: {
+        const denominator = kind === 7 || kind === 10 ? count - 1 : count;
+        if (denominator <= 0) break;
+        const variance = numbers.reduce((total, value) => total + (value - sum / count) ** 2, 0) / denominator;
+        return kind === 7 || kind === 8 ? Math.sqrt(variance) : variance;
+      }
+    }
+    throw new FormulaError('#DIV/0!');
   }
   function evaluateTime(node: Extract<Node, { kind: 'call' }>, sheet: number): number {
     const { args, name } = node;
@@ -806,29 +1323,16 @@ export function makeEvaluator(workbook: Workbook) {
     const { name, args } = node;
     if (args.length > 255 || (name === 'COUNTBLANK' && args.length !== 1)) throw new FormulaError('#VALUE!');
     let count = 0;
-    function visitArea(area: ReturnType<typeof rangeBounds>) {
-      const cells = workbook.sheets[area.sheet].cells;
-      const size = (area.er - area.r + 1) * (area.ec - area.c + 1);
-      if (name === 'COUNTBLANK') count += size;
-      function visit(r: number, c: number) {
-        if (--budget < 0) throw new FormulaError('#NUM!');
-        if (isBlankCell(cells[cellKey(r, c)])) return;
+    function visitArea(area: ReferenceArea) {
+      if (name === 'COUNTBLANK') count += rangeSize(area);
+      visitPopulated(area, (r, c) => {
+        consume();
         const value = resultAt(area.sheet, r, c);
         if (value instanceof FormulaError && value.message === '#CYCLE!') throw value;
         if (name === 'COUNTBLANK') {
           if (value !== '') count--;
         } else if (name === 'COUNTA' || typeof value === 'number') count++;
-      }
-      // For large areas the empty cells are already accounted for in the area size.
-      if (size > 10000) {
-        for (const key of Object.keys(cells)) {
-          const [r, c] = key.split(',').map(Number);
-          if (r >= area.r && r <= area.er && c >= area.c && c <= area.ec) visit(r, c);
-        }
-      } else {
-        for (let r = area.r; r <= area.er; r++)
-          for (let c = area.c; c <= area.ec; c++) visit(r, c);
-      }
+      });
     }
     for (const arg of args) {
       try {
@@ -838,8 +1342,8 @@ export function makeEvaluator(workbook: Workbook) {
           throw new FormulaError(arg.kind === 'error' ? arg.value : '#VALUE!');
         } else {
           const result = evaluate(arg, sheet);
-          if (Array.isArray(result)) {
-            count += result.filter(value => name === 'COUNTA' ? value !== undefined : typeof value === 'number').length;
+          if (isArrayValue(result)) {
+            count += result.values.filter(value => name === 'COUNTA' ? value !== undefined : typeof value === 'number').length;
           } else if (name === 'COUNTA' || typeof result === 'number' || typeof result === 'boolean' ||
               (typeof result === 'string' && numericInput.test(result.trim()))) count++;
         }
@@ -858,8 +1362,7 @@ export function makeEvaluator(workbook: Workbook) {
     try {
       if (isReference(arg)) {
         const area = rangeBounds(arg, sheet);
-        if (!isBlankCell(workbook.sheets[area.sheet].cells[cellKey(area.r, area.c)]))
-          value = read(area.sheet, area.r, area.c);
+        value = referenceValue(area.sheet, area.r, area.c);
       } else value = scalar(evaluate(arg, sheet));
     } catch (error) {
       if (!(error instanceof FormulaError)) throw error;
@@ -901,11 +1404,15 @@ export function makeEvaluator(workbook: Workbook) {
     const pattern = mode === 0 && typeof needle === 'string' && /[?*~]/.test(needle)
       ? needle.match(/~[?*~]|[\s\S]/g) : null;
     let found = -1;
-    for (let i = 0; i < length; i++) {
-      if (--budget < 0) throw new FormulaError('#NUM!');
+    const offsets = length > compactRangeSize
+      ? lookupOffsets({ ...area, er: horizontal ? area.r : area.er, ec: horizontal ? area.ec : area.c }, horizontal)
+      : undefined;
+    for (let current = 0; current < (offsets?.length ?? length); current++) {
+      consume();
+      const i = offsets ? offsets[current] : current;
       const row = area.r + (horizontal ? 0 : i);
       const col = area.c + (horizontal ? i : 0);
-      if (isBlankCell(workbook.sheets[area.sheet].cells[cellKey(row, col)])) continue;
+      if (cellIsEmpty(area.sheet, row, col)) continue;
       const value = read(area.sheet, row, col);
       if (typeof value !== typeof key) continue;
       const candidate = typeof value === 'string' ? value.toLowerCase() : value;
@@ -927,7 +1434,7 @@ export function makeEvaluator(workbook: Workbook) {
     if (positionOnly) return found + 1;
     const row = area.r + (horizontal ? offset : found);
     const col = area.c + (horizontal ? found : offset);
-    return isBlankCell(workbook.sheets[area.sheet].cells[cellKey(row, col)]) ? 0 : read(area.sheet, row, col);
+    return referenceValue(area.sheet, row, col) ?? 0;
   }
   function aggregateIf(node: Extract<Node, { kind: 'call' }>, sheet: number) {
     const { name, args } = node;
@@ -943,8 +1450,8 @@ export function makeEvaluator(workbook: Workbook) {
     const result = countOnly ? area : rangeBounds((multiple ? args[0] : args[2]) ?? pairs[0], sheet);
     const sameSize = (range: typeof area) => range.er - range.r + 1 === rows && range.ec - range.c + 1 === cols;
     if (multiple && !sameSize(result)) throw new FormulaError('#VALUE!');
-    if (result.r + rows > 10000 || result.c + cols > 256) throw new FormulaError('#REF!');
-    const conditions = [];
+    if (result.r + rows > MAX_ROWS || result.c + cols > MAX_COLUMNS) throw new FormulaError('#REF!');
+    const conditions: { range: ReferenceArea; matches: ReturnType<typeof criterionMatcher> }[] = [];
     for (let i = 0; i < pairs.length; i += 2) {
       const range = i === 0 ? area : rangeBounds(pairs[i], sheet);
       if (!sameSize(range)) throw new FormulaError('#VALUE!');
@@ -953,47 +1460,96 @@ export function makeEvaluator(workbook: Workbook) {
       conditions.push({ range, matches: criterionMatcher(criterion) });
     }
     let sum = 0, count = 0;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const match = conditions.every(({ range, matches }) => {
-          if (--budget < 0) throw new FormulaError('#NUM!');
-          return matches(display(range.sheet, range.r + r, range.c + c));
-        });
-        if (!match) continue;
-        if (countOnly) {
-          count++;
-          continue;
-        }
-        const value = read(result.sheet, result.r + r, result.c + c);
-        if (typeof value === 'number' || (multiple && typeof value === 'boolean')) {
-          sum += Number(value);
-          count++;
-        }
+    const matchesRow = (r: number, c: number) => conditions.every(({ range, matches }) => {
+      consume();
+      return matches(display(range.sheet, range.r + r, range.c + c));
+    });
+    const collect = (r: number, c: number) => {
+      if (!matchesRow(r, c)) return;
+      if (countOnly) {
+        count++;
+        return;
       }
+      const value = read(result.sheet, result.r + r, result.c + c);
+      if (typeof value === 'number' || (multiple && typeof value === 'boolean')) {
+        sum += Number(value);
+        count++;
+      }
+    };
+    if (rows * cols <= compactRangeSize) {
+      for (let r = 0; r < rows; r++)
+        for (let c = 0; c < cols; c++) collect(r, c);
+    } else if (countOnly) {
+      // Cells absent from every criteria range all evaluate as blank. Count those together.
+      const blankMatches = conditions.every(({ matches }) => matches(''));
+      const offsets = new Set<number>();
+      for (const condition of conditions) {
+        const { range } = condition;
+        visitPopulated(range, (r, c) => offsets.add((r - range.r) * cols + c - range.c));
+      }
+      if (blankMatches) count = rows * cols - offsets.size;
+      for (const offset of offsets) collect(Math.floor(offset / cols), offset % cols);
+    } else {
+      const target = { ...result, er: result.r + rows - 1, ec: result.c + cols - 1 };
+      visitPopulated(target, (r, c) => collect(r - target.r, c - target.c));
     }
     if (countOnly) return count;
     if (!average) return sum;
     if (!count) throw new FormulaError('#DIV/0!');
     return sum / count;
   }
+  function spillResult(sheet: number, r: number, c: number, result: FormulaArray) {
+    const area = { r, c, er: r + result.values.length / result.width - 1, ec: c + result.width - 1 };
+    const owner = workbook.sheets[sheet], spills = spillCells[sheet];
+    if (area.er >= MAX_ROWS || area.ec >= MAX_COLUMNS) throw new FormulaError('#SPILL!');
+    if (result.values.length > 1 &&
+        (owner.merges?.some(merge => rangesOverlap(merge, area)) ||
+         owner.tables?.some(table => rangesOverlap(table, area)))) throw new FormulaError('#SPILL!');
+    const anchor = { r, c };
+    const spillValue = (item: FormulaArray['values'][number]) =>
+      typeof item === 'number' && !Number.isFinite(item) ? new FormulaError('#NUM!') : item ?? 0;
+    for (let row = r; row <= area.er; row++) for (let col = c; col <= area.ec; col++) {
+      if (row === r && col === c) continue;
+      const key = cellKey(row, col), cell = owner.cells[key];
+      if (context?.selfReads.has(key)) throw new FormulaError('#CYCLE!');
+      if (!isBlankCell(cell) || cell?.link || spills.has(key)) throw new FormulaError('#SPILL!');
+    }
+    for (let row = r; row <= area.er; row++) for (let col = c; col <= area.ec; col++) {
+      if (row === r && col === c) continue;
+      const item = result.values[(row - r) * result.width + col - c];
+      spills.set(cellKey(row, col), { anchor, value: spillValue(item) });
+    }
+    spillAreas[sheet].set(cellKey(r, c), area);
+    return spillValue(result.values[0]);
+  }
   function resultAt(sheet: number, r: number, c: number): Scalar | FormulaError {
     const key = `${sheet}!${r},${c}`;
     if (cache.has(key)) return cache.get(key)!;
-    if (!visiting.size) budget = 100000;
+    if (!visiting.size) budget = MAX_OPERATION_CELLS;
     if (visiting.has(key) || visiting.size > 100) return new FormulaError('#CYCLE!');
     const cell = workbook.sheets[sheet]?.cells[cellKey(r, c)];
+    if (isBlankCell(cell)) return findSpill(sheet, r, c)?.value ?? '';
     const value = cell?.v ?? '';
     let result: Scalar | FormulaError = value;
     if (cell?.type === 'boolean') result = value === 'TRUE';
     else if (cell && isFormulaCell(cell)) {
       visiting.add(key);
+      const previousNames = names, previousContext = context;
+      names = new Map();
+      context = { sheet, r, c, selfReads: new Set() };
       try {
-        result = scalar(evaluate(parseFormula(value.slice(1)), sheet, key));
+        const computed = evaluate(parseFormula(value.slice(1)), sheet, key);
+        result = isArrayValue(computed) && isDynamicFormula(value)
+          ? spillResult(sheet, r, c, computed) : scalar(computed);
         if (typeof result === 'number' && !Number.isFinite(result)) result = new FormulaError('#NUM!');
       } catch (error) {
+        if (error instanceof PendingSpill) throw error;
         result = error instanceof FormulaError ? error : new FormulaError('#VALUE!');
+      } finally {
+        visiting.delete(key);
+        names = previousNames;
+        context = previousContext;
       }
-      visiting.delete(key);
     } else if (cell?.type === 'text') result = value;
     else if (cellErrorCode.test(value)) result = new FormulaError(value.toUpperCase());
     else if (value !== '' && numericInput.test(value))
@@ -1011,21 +1567,40 @@ export function makeEvaluator(workbook: Workbook) {
     const value = resultAt(sheet, r, c);
     return value instanceof FormulaError ? value.message : value;
   }
-  return Object.assign(display, {
+  function formattedValue(sheet: number, r: number, c: number) {
+    const value = resultAt(sheet, r, c);
+    if (value instanceof FormulaError) return value.message;
+    const cell = workbook.sheets[sheet].cells[cellKey(r, c)];
+    if (cell?.link && isBlankCell(cell)) return cell.link.display || linkAddress(cell.link);
+    return formatValue(value, cell, workbook.date1904);
+  }
+  return Object.assign((sheet: number, r: number, c: number) => {
+    prepareSpills();
+    return display(sheet, r, c);
+  }, {
+    spills(sheet: number): ReadonlyMap<string, Merge> {
+      prepareSpills();
+      return spillAreas[sheet];
+    },
+    spillOwner(sheet: number, r: number, c: number) {
+      prepareSpills();
+      return findSpill(sheet, r, c)?.anchor;
+    },
     hyperlink(sheet: number, r: number, c: number) {
       const cell = workbook.sheets[sheet].cells[cellKey(r, c)];
       if (!cell || cell.link || !isFormulaCell(cell)) return cell?.link;
+      prepareSpills();
       resultAt(sheet, r, c);
       return formulaLinks.get(`${sheet}!${r},${c}`);
     },
     formatted(sheet: number, r: number, c: number) {
-      const value = resultAt(sheet, r, c);
-      if (value instanceof FormulaError) return value.message;
-      const cell = workbook.sheets[sheet].cells[cellKey(r, c)];
-      if (cell?.link && isBlankCell(cell)) return cell.link.display || linkAddress(cell.link);
-      return formatValue(value, cell, workbook.date1904);
+      prepareSpills();
+      return formattedValue(sheet, r, c);
     },
-    isError: (sheet: number, r: number, c: number) => resultAt(sheet, r, c) instanceof FormulaError,
+    isError(sheet: number, r: number, c: number) {
+      prepareSpills();
+      return resultAt(sheet, r, c) instanceof FormulaError;
+    },
   });
 }
 export function formatValue(value: Scalar, style?: Pick<CellData, 'fmt' | 'decimals' | 'grouping' | 'xlsxFormat'>, date1904 = false): string {

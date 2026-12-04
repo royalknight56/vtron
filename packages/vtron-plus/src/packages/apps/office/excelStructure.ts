@@ -1,4 +1,5 @@
-import { colName, mapFormulaAreas, parseAddress } from './excelModel';
+import { MAX_COLUMNS, MAX_ROWS } from './excelLimits';
+import { colName, mapFormulaAreas, parseAddress, parseColumn, parseRow } from './excelModel';
 
 export interface DimensionEdit {
   axis: 'row' | 'col';
@@ -31,12 +32,18 @@ export function adjustFormulaForEdit(formula: string, owner: string, editedSheet
     const sheet = sheetName(first.qualifier, owner).toLowerCase();
     if (sheet !== editedSheet.toLowerCase() || (last && sheetName(last.qualifier, sheet).toLowerCase() !== sheet))
       return;
-    const a = parseAddress(first.address);
-    const b = last ? parseAddress(last.address) : a;
-    if (!a || !b) return;
-    const from = row ? a.r : a.c, to = row ? b.r : b.c;
+    if (first.kind !== 'cell' && first.kind !== edit.axis) return;
+    const coordinate = (value: string) => {
+      if (first.kind === 'row') return parseRow(value);
+      if (first.kind === 'col') return parseColumn(value);
+      const cell = parseAddress(value);
+      return cell ? (row ? cell.r : cell.c) : null;
+    };
+    const from = coordinate(first.address);
+    const to = last ? coordinate(last.address) : from;
+    if (from === null || to === null) return;
     const span = resizeSpan(Math.min(from, to), Math.max(from, to), edit);
-    if (!span || span[1] >= (row ? 10000 : 256)) return '#REF!';
+    if (!span || span[1] >= (row ? MAX_ROWS : MAX_COLUMNS)) return '#REF!';
     const [lo, hi] = span;
     const start = from <= to ? lo : hi, end = from <= to ? hi : lo;
     if (from === start && to === end) return;

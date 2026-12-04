@@ -1,3 +1,4 @@
+import { MAX_COLUMNS, MAX_ROWS, MAX_OPERATION_CELLS } from './excelLimits';
 import { cellKey, isFormulaCell, normalizeCell, toDelimited } from './excelModel';
 import type { CellData, makeEvaluator, Merge, Sheet } from './excelModel';
 
@@ -28,15 +29,25 @@ export function copyRange(sheet: Sheet, index: number, bounds: Merge, evaluate: 
     sourceRows.push(row);
     const texts: string[] = [];
     for (let col = c; col <= ec; col++) {
-      const source = sheet.cells[cellKey(row, col)];
-      if (!source) { texts.push(''); continue; }
+      const original = sheet.cells[cellKey(row, col)];
+      const spill = evaluate.spillOwner(index, row, col);
+      const child = spill && (spill.r !== row || spill.c !== col);
+      if (!original && !child) { texts.push(''); continue; }
       const value = evaluate(index, row, col);
+      const asValue = (): CellData => {
+        if (typeof value === 'boolean') return { v: value ? 'TRUE' : 'FALSE', type: 'boolean' };
+        if (typeof value === 'string' && !evaluate.isError(index, row, col)) return { v: value, type: 'text' };
+        return { v: String(value) };
+      };
       texts.push(evaluate.formatted(index, row, col));
-      const entry: CopiedCell = { source };
-      if (isFormulaCell(source)) {
-        if (typeof value === 'boolean') entry.result = { v: value ? 'TRUE' : 'FALSE', type: 'boolean' };
-        else if (typeof value === 'string' && !evaluate.isError(index, row, col)) entry.result = { v: value, type: 'text' };
-        else entry.result = { v: String(value) };
+      let entry: CopiedCell;
+      if (child) {
+        const withAnchor = spill.r >= r && spill.r <= er && spill.c >= c && spill.c <= ec && !hidden?.has(spill.r);
+        const result = asValue();
+        entry = { source: withAnchor ? { ...original, v: '', type: undefined } : { ...original, ...result }, result };
+      } else {
+        entry = { source: original! };
+        if (isFormulaCell(original!)) entry.result = asValue();
       }
       block.cells[cellKey(textRows.length, col - c)] = entry;
     }
@@ -62,10 +73,10 @@ export function readCopiedRange(html: string): CopiedRange | undefined {
     const block = JSON.parse(raw) as CopiedRange;
     const { r, c, height, width } = block;
     if (![r, c, height, width].every(Number.isInteger) || r < 0 || c < 0 || height < 1 || width < 1 ||
-        r + height > 10000 || c + width > 256 || !block.cells || typeof block.cells !== 'object') return;
+        r + height > MAX_ROWS || c + width > MAX_COLUMNS || height * width > MAX_OPERATION_CELLS || !block.cells || typeof block.cells !== 'object') return;
     const { sourceRows } = block;
     if (sourceRows !== undefined && (!Array.isArray(sourceRows) || sourceRows.length !== height ||
-        sourceRows.some((n, i) => !Number.isInteger(n) || n < r || n >= 10000 || (i > 0 && n <= sourceRows[i - 1])))) return;
+        sourceRows.some((n, i) => !Number.isInteger(n) || n < r || n >= MAX_ROWS || (i > 0 && n <= sourceRows[i - 1])))) return;
     const cells: Record<string, CopiedCell> = {};
     for (const [key, entry] of Object.entries(block.cells)) {
       const [row, col] = key.split(',').map(Number);

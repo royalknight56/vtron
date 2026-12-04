@@ -33,6 +33,7 @@ export function revisionNode(tag: 'ins' | 'del', content: Node, author: string, 
 
 export function textFragment(text: string) {
   const fragment = document.createDocumentFragment();
+  if (!text) return fragment;
   text.split(/\r\n?|\n/).forEach((line, i) => {
     if (i) fragment.append(document.createElement('br'));
     fragment.append(document.createTextNode(line));
@@ -54,15 +55,15 @@ export function recordTextChange(editor: HTMLElement, range: Range, removed: Doc
   const date = new Date().toISOString();
   if (removed.hasChildNodes()) box.append(revisionNode('del', removed, author, date));
   if (inserted.hasChildNodes()) box.append(revisionNode('ins', inserted, author, date));
-  if (!box.lastElementChild) return;
+  if (!box.lastElementChild) return false;
   const id = 'r' + (++editId);
   (box.lastElementChild as HTMLElement).dataset.editCaret = id;
   const selection = window.getSelection()!;
   selection.removeAllRanges();
   selection.addRange(range);
-  document.execCommand('insertHTML', false, box.innerHTML);
+  if (!document.execCommand('insertHTML', false, box.innerHTML)) return false;
   const last = editor.querySelector<HTMLElement>('[data-edit-caret="' + id + '"]');
-  if (!last) return;
+  if (!last) return false;
   delete last.dataset.editCaret;
   const caret = document.createRange();
   if (last.tagName === 'INS') {
@@ -76,6 +77,7 @@ export function recordTextChange(editor: HTMLElement, range: Range, removed: Doc
   }
   selection.removeAllRanges();
   selection.addRange(caret);
+  return true;
 }
 let editId = 0;
 

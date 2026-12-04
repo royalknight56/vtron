@@ -1,13 +1,26 @@
-import { filterRows, isFilterOperator, type AutoFilter, type FilterRule } from './excelFilter';
+import { readChartParts, writeChartParts } from './excelChartXml';
+import { readSheetPivot, writePivotParts } from './excelPivotXml';
+import { MAX_COLUMNS, MAX_OPERATION_CELLS } from './excelLimits';
+import { parseXlsxXml, preserveXlsx, registerXlsxSource, requireWorkbookCell, resolveXlsxPart, type XlsxSource } from './excelXlsxSource';
+import { readSheetRules, writeSheetRules } from './excelRulesXml';
+import { readSheetPrint, writeSheetPrint } from './excelPrintXml';
+import { readTableParts, writeTableParts } from './excelTableXml';
+import { isDynamicFormula } from './excelDynamic';
+import { arrayMetadataPath, arrayMetadataType, dynamicArrayMetadata, dynamicMetadataIndexes } from './excelArrayXml';
+export { getXlsxSource, type XlsxSource } from './excelXlsxSource';
+import { sheetFilterRows } from './excelFilter';
+import { filterRef, filterXml, readFilterColumns } from './excelFilterXml';
+import { decodeCellText, encodeCellText, xml } from './excelXmlText';
 import { readNumberStyle, writeNumberStyle } from './excelNumberFormats';
 import JSZip from 'jszip';
 import { parseCalendarInput, parseClockInput, serialFromTimestamp } from './excelDates';
 import {
   address,
-  colName,
+  exportFormulaSyntax,
   cellKey,
   cellErrorCode,
   CellData,
+  type Merge,
   CellLink,
   makeEvaluator,
   isFormulaCell,
@@ -24,32 +37,12 @@ const rowVisibilityNamespace = 'urn:vtron:spreadsheet:row-visibility:1';
 const compatibilityNamespace = 'http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion';
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const xml = (value: unknown) =>
-  String(value ?? '')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
-    .replace(
-      /[<>&"']/g,
-      (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[ch]!
-    );
 const header = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const tags = (root: Document | Element, name: string) => Array.from(root.getElementsByTagNameNS('*', name));
 const first = (root: Document | Element, name: string) => tags(root, name)[0];
-function decodeCellText(value: string) {
-  return value.replace(/_x([0-9a-f]{4})_/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
-}
 function readCellText(item: Element) {
   return tags(item, 't').filter(el => el.parentElement?.localName !== 'rPh')
     .map(el => decodeCellText(el.textContent || '')).join('');
-}
-function encodeCellText(value: string) {
-  const escaped = value.replace(/_(?=x[0-9a-f]{4}_)|[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]/giu,
-    ch => '_x' + ch.charCodeAt(0).toString(16).padStart(4, '0') + '_');
-  return xml(escaped);
-}
-function parseXML(value: string) {
-  const doc = new DOMParser().parseFromString(value, 'application/xml');
-  if (doc.getElementsByTagName('parsererror').length) throw new Error('工作簿 XML 损坏');
-  return doc;
 }
 export function decodeDataText(raw: string) {
   if (!raw.startsWith('data:')) return raw;
@@ -71,7 +64,7 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
   const read = async (path: string) => {
     const file = zip.file(path);
     if (!file) throw new Error(`缺少工作簿文件：${path}`);
-    return parseXML(await file.async('string'));
+    return parseXlsxXml(await file.async('string'));
   };
   const workbook = await read('xl/workbook.xml');
   const version = workbook.getElementsByTagNameNS(compatibilityNamespace, 'version')[0];
@@ -81,18 +74,25 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
   };
   const date1904 = ['1', 'true'].includes(first(workbook, 'workbookPr')?.getAttribute('date1904') || '');
   const relations = await read('xl/_rels/workbook.xml.rels');
-  const rels = new Map(
-    tags(relations, 'Relationship')
-      .filter((el) => el.getAttribute('TargetMode') !== 'External')
-      .map((el) => [el.getAttribute('Id'), el.getAttribute('Target') || ''])
-  );
+  const workbookRels = tags(relations, 'Relationship').filter(el => el.getAttribute('TargetMode') !== 'External');
+  const rels = new Map(workbookRels.map(el => [el.getAttribute('Id'), el.getAttribute('Target') || '']));
+  const relatedPart = (part: string) => {
+    const target = workbookRels.find(el => el.getAttribute('Type')?.endsWith('/' + part))?.getAttribute('Target');
+    return target ? resolveXlsxPart('xl/workbook.xml', target) : `xl/${part}.xml`;
+  };
+  const metadataPath = relatedPart('sheetMetadata');
+  const metadataDoc = zip.file(metadataPath) ? await read(metadataPath) : undefined;
+  const dynamicIndexes = metadataDoc ? dynamicMetadataIndexes(metadataDoc.documentElement) : new Set<number>();
   const strings: string[] = [];
-  if (zip.file('xl/sharedStrings.xml'))
-    for (const item of tags(await read('xl/sharedStrings.xml'), 'si'))
+  const stringsPath = relatedPart('sharedStrings');
+  if (zip.file(stringsPath))
+    for (const item of tags(await read(stringsPath), 'si'))
       strings.push(readCellText(item));
   const styles: Partial<CellData>[] = [];
-  if (zip.file('xl/styles.xml')) {
-    const doc = await read('xl/styles.xml');
+  const stylesPath = relatedPart('styles');
+  const styleDoc = zip.file(stylesPath) ? await read(stylesPath) : undefined;
+  if (styleDoc) {
+    const doc = styleDoc;
     const fonts = first(doc, 'fonts')?.children || [];
     const fills = first(doc, 'fills')?.children || [];
     const borders = first(doc, 'borders')?.children || [];
@@ -132,17 +132,18 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
   }
   const manualHidden = new Map<number, Set<number>>();
   const sheets: Sheet[] = [];
+  const sheetRoots: Element[] = [];
+  const sheetPaths: string[] = [];
+  const generated = first(workbook, 'fileVersion')?.getAttribute('appName') === 'Vtron';
+  let nativePivots = 0;
   for (const [index, info] of tags(workbook, 'sheet').entries()) {
     if (index >= 100) throw new Error('最多支持 100 张工作表');
     const target = rels.get(info.getAttributeNS(REL, 'id') || info.getAttribute('r:id'));
     if (!target) throw new Error('工作表引用不正确');
-    const parts = (target.startsWith('/') ? target.slice(1) : `xl/${target}`).split('/');
-    const normalized: string[] = [];
-    for (const part of parts) {
-      if (part === '..') normalized.pop();
-      else if (part && part !== '.') normalized.push(part);
-    }
-    const doc = await read(normalized.join('/'));
+    const path = resolveXlsxPart('xl/workbook.xml', target);
+    const doc = await read(path);
+    sheetRoots.push(doc.documentElement);
+    sheetPaths.push(path);
     const sheet: Sheet = {
       name: info.getAttribute('name') || `Sheet${index + 1}`,
       cells: {},
@@ -150,6 +151,9 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
       heights: {},
       merges: [],
     };
+    const pivot = await readSheetPivot(zip, doc, path, generated);
+    if (pivot) sheet.pivot = pivot.pivot;
+    if (pivot?.native) nativePivots++;
     const state = info.getAttribute('state');
     if (state === 'hidden' || state === 'veryHidden') sheet.state = state;
     const views = tags(doc, 'sheetView');
@@ -173,15 +177,28 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
     }
     const shared = new Map<string, { r: number; c: number; formula: string }>();
     const followers: { r: number; c: number; id: string }[] = [];
-    for (const item of tags(doc, 'c')) {
-      const coord = parseAddress(item.getAttribute('r') || '');
-      if (!coord) continue;
+    const arrays: Merge[] = [];
+    let arrayCells = 0;
+    const data = first(doc, 'sheetData');
+    for (const item of data ? tags(data, 'c') : []) {
+      const coord = requireWorkbookCell(item.getAttribute('r') || '', sheet.name);
       const t = item.getAttribute('t'),
         value = first(item, 'v')?.textContent || '',
         formula = first(item, 'f');
       let text = value;
       if (formula && (formula.textContent || formula.getAttribute('t') === 'shared')) {
         text = '=' + (formula.textContent || '');
+        if (formula.getAttribute('t') === 'array' && dynamicIndexes.has(Number(item.getAttribute('cm'))) && isDynamicFormula(text)) {
+          const [left, right = left] = (formula.getAttribute('ref') || '').split(':');
+          if (left) {
+            const a = requireWorkbookCell(left, sheet.name), b = requireWorkbookCell(right, sheet.name);
+            if (a.r === coord.r && a.c === coord.c && b.r >= a.r && b.c >= a.c) {
+              arrayCells += (b.r - a.r + 1) * (b.c - a.c + 1);
+              if (arrayCells > MAX_OPERATION_CELLS) throw new Error('工作表中的动态数组区域过大');
+              arrays.push({ ...a, er: b.r, ec: b.c });
+            }
+          }
+        }
         if (formula.getAttribute('t') === 'shared') {
           const id = formula.getAttribute('si');
           if (id === null) throw new Error('共享公式缺少编号');
@@ -207,8 +224,19 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
         cell.fmt = parseClockInput(value, date1904)?.fmt ?? (value.includes('T') ? 'datetime' : 'date');
         delete cell.xlsxFormat;
       }
-      sheet.cells[cellKey(coord.r, coord.c)] = cell;
+      // The staged PivotTable's worksheet values are a static preview for other readers.
+      if (!pivot) sheet.cells[cellKey(coord.r, coord.c)] = cell;
     }
+    // A dynamic array's cached results occupy ordinary cell records. Only its anchor is editable.
+    for (const area of arrays)
+      for (let r = area.r; r <= area.er; r++) for (let c = area.c; c <= area.ec; c++) {
+        if (r === area.r && c === area.c) continue;
+        const cell = sheet.cells[cellKey(r, c)];
+        if (cell && !isFormulaCell(cell)) {
+          cell.v = '';
+          delete cell.type;
+        }
+      }
     for (const { r, c, id } of followers) {
       const master = shared.get(id);
       if (!master) throw new Error(`单元格 ${address(r, c)} 缺少共享公式的主单元格`);
@@ -217,7 +245,7 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
     for (const item of tags(doc, 'col'))
       for (
         let c = +(item.getAttribute('min') || 1) - 1;
-        c < Math.min(256, +(item.getAttribute('max') || 1));
+        c < Math.min(MAX_COLUMNS, +(item.getAttribute('max') || 1));
         c++
       )
         sheet.widths![c] = +(item.getAttribute('width') || 12) * 7 + 5;
@@ -234,27 +262,7 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
     if (auto) {
       const [start, end = start] = (auto.getAttribute('ref') || '').split(':').map(parseAddress);
       if (start && end) {
-        const columns: AutoFilter['columns'] = {};
-        for (const field of tags(auto, 'filterColumn')) {
-          const col = start.c + Number(field.getAttribute('colId'));
-          const custom = first(field, 'customFilters');
-          if (custom) {
-            const rules: FilterRule[] = [];
-            for (const item of tags(custom, 'customFilter')) {
-              const operator = item.getAttribute('operator') || 'equal';
-              if (isFilterOperator(operator) && item.hasAttribute('val'))
-                rules.push({ operator, value: decodeCellText(item.getAttribute('val')!) });
-            }
-            columns[col] = { and: ['true', '1'].includes(custom.getAttribute('and') || ''), rules };
-            continue;
-          }
-          const filters = first(field, 'filters');
-          if (!filters || tags(filters, 'dateGroupItem').length) continue;
-          const values = tags(filters, 'filter').map(el => decodeCellText(el.getAttribute('val') || ''));
-          if (['1', 'true'].includes(filters.getAttribute('blank') || '')) values.push('');
-          columns[col] = values;
-        }
-        sheet.autoFilter = { ...start, er: end.r, ec: end.c, columns };
+        sheet.autoFilter = { ...start, er: end.r, ec: end.c, columns: readFilterColumns(auto, start.c) };
       }
     }
     for (const item of tags(doc, 'mergeCell')) {
@@ -263,8 +271,8 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
     }
     const hyperlinks = tags(doc, 'hyperlink');
     if (hyperlinks.length) {
-      const filename = normalized.pop()!;
-      const relPath = [...normalized, '_rels', filename + '.rels'].join('/');
+      const filename = path.split('/').pop()!;
+      const relPath = path.slice(0, path.lastIndexOf('/') + 1) + '_rels/' + filename + '.rels';
       const targets = new Map<string | null, string | null>();
       if (zip.file(relPath)) {
         for (const rel of tags(await read(relPath), 'Relationship'))
@@ -282,24 +290,31 @@ export async function importXlsx(input: ArrayBuffer | string): Promise<Workbook>
         const link: CellLink = { target: target || undefined, location: location || undefined,
           tooltip: element.getAttribute('tooltip') || undefined, display: element.getAttribute('display') || undefined };
         linkedCells += (end.r - start.r + 1) * (end.c - start.c + 1);
-        if (linkedCells > 100000) throw new Error('工作表中的超链接区域过大');
+        if (linkedCells > MAX_OPERATION_CELLS) throw new Error('工作表中的超链接区域过大');
         for (let r = start.r; r <= end.r; r++) for (let c = start.c; c <= end.c; c++) {
           const cell = sheet.cells[cellKey(r, c)] ??= { v: '' };
           cell.link = link;
         }
       }
     }
+    readSheetRules(sheet, doc.documentElement, styleDoc?.documentElement);
+    readSheetPrint(sheet, doc.documentElement, workbook.documentElement, index);
+    const charts = await readChartParts(zip, doc, path, sheet.name);
+    if (charts.length) sheet.charts = charts;
+    const tables = await readTableParts(zip, doc, path);
+    if (tables.length) sheet.tables = tables;
     sheets.push(sheet);
   }
   const activeTab = Number(first(workbook, 'workbookView')?.getAttribute('activeTab') || 0);
   const book = validateWorkbook({ sheets, date1904, activeTab, compatibility });
   const evaluator = makeEvaluator(book);
   book.sheets.forEach((sheet, index) => {
-    if (!sheet.hiddenRows || !sheet.autoFilter) return;
-    const filtered = filterRows(sheet.autoFilter, evaluator, index);
+    if (!sheet.hiddenRows) return;
+    const filtered = sheetFilterRows(sheet, evaluator, index);
     sheet.hiddenRows = sheet.hiddenRows.filter(row => !filtered.has(row) || manualHidden.get(index)?.has(row));
     if (!sheet.hiddenRows.length) delete sheet.hiddenRows;
   });
+  registerXlsxSource(book, raw, zip, workbook.documentElement, sheetRoots, sheetPaths, styleDoc?.documentElement, metadataDoc?.documentElement, nativePivots);
   return book;
 }
 function sheetViewXml(sheet: Sheet, selected: boolean) {
@@ -322,30 +337,12 @@ function sheetViewXml(sheet: Sheet, selected: boolean) {
   return `<sheetViews><sheetView ${attributes.join(' ')}>${pane}<selection${paneAttribute} activeCell="${xml(selection.activeCell)}" sqref="${xml(selection.sqref)}"/></sheetView></sheetViews>`;
 }
 
-function filterRef(filter: AutoFilter, absolute = false) {
-  const cell = (r: number, c: number) => absolute ? '$' + colName(c) + '$' + (r + 1) : address(r, c);
-  return cell(filter.r, filter.c) + ':' + cell(filter.er, filter.ec);
-}
-function filterXml(filter?: AutoFilter) {
-  if (!filter) return '';
-  const attribute = (value: string) => encodeCellText(value).replace(/\n/g, '_x000a_').replace(/\t/g, '_x0009_');
-  const columns = Object.entries(filter.columns).map(([col, condition]) => {
-    let content: string;
-    if (Array.isArray(condition)) {
-      const items = condition.filter(v => v !== '').map(v => `<filter val="${attribute(v)}"/>`).join('');
-      content = `<filters${condition.includes('') ? ' blank="1"' : ''}>${items}</filters>`;
-    } else {
-      const rules = condition.rules.map(rule => `<customFilter operator="${rule.operator}" val="${attribute(rule.value)}"/>`).join('');
-      content = `<customFilters${condition.and && condition.rules.length === 2 ? ' and="1"' : ''}>${rules}</customFilters>`;
-    }
-    return `<filterColumn colId="${+col - filter.c}">${content}</filterColumn>`;
-  });
-  return `<autoFilter ref="${filterRef(filter)}">${columns.join('')}</autoFilter>`;
-}
-
-export async function exportXlsx(workbook: Workbook): Promise<Blob> {
+async function buildXlsx(workbook: Workbook, onWarning?: (message: string) => void) {
   const zip = new JSZip(),
     read = makeEvaluator(workbook);
+  const spills = workbook.sheets.map((_, i) => read.spills(i));
+  const hasSpill = spills.some(areas => areas.size > 0);
+  if (hasSpill) zip.file(arrayMetadataPath, header + dynamicArrayMetadata(NS));
   const styles: Partial<CellData>[] = [{}],
     styleMap = new Map<string, number>([['{}', 0]]);
   const styleId = (cell: CellData) => {
@@ -359,13 +356,32 @@ export async function exportXlsx(workbook: Workbook): Promise<Blob> {
     }
     return styleMap.get(key)!;
   };
-  const types = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${workbook.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`;
+  const differentialStyles: string[] = [];
+  let nextTableId = 1;
+  const tableParts = workbook.sheets.map(sheet => {
+    const parts = writeTableParts(zip, sheet.tables, nextTableId);
+    nextTableId = parts.nextTableId;
+    return parts;
+  });
+  let nextChartId = 1;
+  const chartParts = workbook.sheets.map((_, index) => {
+    const parts = writeChartParts(zip, workbook, index, nextChartId, read);
+    nextChartId = parts.nextChartId;
+    return parts;
+  });
+  const pivotParts = workbook.sheets.map((_, index) => writePivotParts(zip, workbook, index, read, onWarning));
+  const pivotCaches = pivotParts.map(part => part?.cache || '').join('');
+  const pivotRelationships = pivotParts.map(part => part?.workbookRelationship || '').join('');
+  const pivotTypes = pivotParts.map(part => part?.contentTypes || '').join('');
+  const types = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${workbook.sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}${tableParts.map(parts => parts.contentTypes).join('')}${chartParts.map(parts => parts.contentTypes).join('')}${pivotTypes}${hasSpill ? `<Override PartName="/${arrayMetadataPath}" ContentType="${arrayMetadataType}"/>` : ''}</Types>`;
   zip.file('[Content_Types].xml', header + types);
   zip.file(
     '_rels/.rels',
     header +
       `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`
   );
+  const printSettings = workbook.sheets.map(writeSheetPrint);
+  const printNames = printSettings.map(settings => settings.definedNames).join('');
   const filterNames = workbook.sheets.map((sheet, index) => sheet.autoFilter
     ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${index}" hidden="1">${xml("'" + sheet.name.replace(/'/g, "''") + "'!" + filterRef(sheet.autoFilter, true))}</definedName>`
     : '').join('');
@@ -376,27 +392,48 @@ export async function exportXlsx(workbook: Workbook): Promise<Blob> {
   zip.file(
     'xl/workbook.xml',
     header +
-      `<workbook xmlns="${NS}" xmlns:r="${REL}">${workbook.date1904 ? '<workbookPr date1904="1"/>' : ''}<bookViews><workbookView activeTab="${workbook.activeTab ?? 0}"/></bookViews><sheets>${workbook.sheets.map((s, i) => `<sheet name="${xml(s.name)}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets>${filterNames ? `<definedNames>${filterNames}</definedNames>` : ''}<calcPr calcId="191029" fullCalcOnLoad="1"/>${extension}</workbook>`
+      `<workbook xmlns="${NS}" xmlns:r="${REL}"><fileVersion appName="Vtron"/>${workbook.date1904 ? '<workbookPr date1904="1"/>' : ''}<bookViews><workbookView activeTab="${workbook.activeTab ?? 0}"/></bookViews><sheets>${workbook.sheets.map((s, i) => `<sheet name="${xml(s.name)}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ''} r:id="rId${i + 1}"/>`).join('')}</sheets>${filterNames || printNames ? `<definedNames>${filterNames}${printNames}</definedNames>` : ''}<calcPr calcId="191029" fullCalcOnLoad="1"/>${pivotCaches ? `<pivotCaches>${pivotCaches}</pivotCaches>` : ''}${extension}</workbook>`
   );
   zip.file(
     'xl/_rels/workbook.xml.rels',
     header +
-      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${workbook.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rStyles" Type="${REL}/styles" Target="styles.xml"/></Relationships>`
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${workbook.sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rStyles" Type="${REL}/styles" Target="styles.xml"/>${pivotRelationships}${hasSpill ? `<Relationship Id="rIdMetadata" Type="${REL}/sheetMetadata" Target="metadata.xml"/>` : ''}</Relationships>`
   );
   workbook.sheets.forEach((sheet, index) => {
     const rows = new Map<number, string[]>();
-    const hidden = filterRows(sheet.autoFilter, read, index);
+    const rules = writeSheetRules(sheet, differentialStyles);
+    const tables = tableParts[index], charts = chartParts[index];
+    const print = printSettings[index];
+    const filterMode = Object.keys(sheet.autoFilter?.columns || {}).length ? ' filterMode="1"' : '';
+    const sheetPr = filterMode || print.sheetPr ? `<sheetPr${filterMode}>${print.sheetPr}</sheetPr>` : '';
+    const hidden = sheetFilterRows(sheet, read, index);
     // SpreadsheetML uses the same hidden flag for both causes. Keep the overlap so clearing a filter
     // after reopening our workbook can restore the original manual row visibility.
     const overlap = sheet.hiddenRows?.filter(row => hidden.has(row)).map(row => row + 1);
     const visibilityExtension = overlap?.length
-      ? `<extLst><ext uri="{82C50885-2BC0-43F8-A662-226BD1A54C70}"><manualRows xmlns="${rowVisibilityNamespace}">${overlap.join(' ')}</manualRows></ext></extLst>`
+      ? `<ext uri="{82C50885-2BC0-43F8-A662-226BD1A54C70}"><manualRows xmlns="${rowVisibilityNamespace}">${overlap.join(' ')}</manualRows></ext>`
       : '';
     for (const row of sheet.hiddenRows || []) hidden.add(row);
+    const pivot = pivotParts[index];
+    const extensions = visibilityExtension + (pivot?.extension || '');
     const hyperlinks: string[] = [], linkRels: string[] = [];
+    const data = pivot?.cells || sheet.cells;
+    const cells = new Map(Object.entries(data));
+    for (const area of spills[index].values())
+      for (let r = area.r; r <= area.er; r++) for (let c = area.c; c <= area.ec; c++) {
+        const key = cellKey(r, c);
+        if (!cells.has(key)) cells.set(key, { v: '' });
+      }
+    const calculated = (r: number, c: number) => {
+      const result = read(index, r, c);
+      const error = read.isError(index, r, c);
+      const value = error && result === '#CYCLE!' ? '#REF!' : result;
+      const type = typeof value === 'boolean' ? ' t="b"' : typeof value === 'string' ? (error ? ' t="e"' : ' t="str"') : '';
+      return { type, cache: `<v>${typeof value === 'string' ? encodeCellText(value) : xml(typeof value === 'boolean' ? +value : value)}</v>` };
+    };
     let maxR = 0,
       maxC = 0;
-    for (const [key, cell] of Object.entries(sheet.cells).sort(([a], [b]) => {
+    for (const [key, cell] of [...cells].sort(([a], [b]) => {
       const [ar, ac] = a.split(',').map(Number),
         [br, bc] = b.split(',').map(Number);
       return ar - br || ac - bc;
@@ -415,24 +452,20 @@ export async function exportXlsx(workbook: Workbook): Promise<Blob> {
         }
         hyperlinks.push(`<hyperlink ref="${address(r, c)}"${rel}${location ? ` location="${xml(location)}"` : ''}${tooltip ? ` tooltip="${xml(tooltip)}"` : ''}${display ? ` display="${xml(display)}"` : ''}/>`);
       }
-      let content = '',
-        type = '';
+      const array = spills[index].get(key);
+      let content = '', type = '';
       if (cell.type === 'boolean') {
         type = ' t="b"';
         content = `<v>${cell.v === 'TRUE' ? 1 : 0}</v>`;
       } else if (isFormulaCell(cell)) {
-        const result = read(index, r, c);
-        const error = read.isError(index, r, c);
-        const value = error && result === '#CYCLE!' ? '#REF!' : result;
-        type =
-          typeof value === 'boolean'
-            ? ' t="b"'
-            : typeof value === 'string'
-              ? error
-                ? ' t="e"'
-                : ' t="str"'
-              : '';
-        content = `<f>${xml(cell.v.slice(1))}</f><v>${typeof value === 'string' ? encodeCellText(value) : xml(typeof value === 'boolean' ? +value : value)}</v>`;
+        const { type: resultType, cache } = calculated(r, c);
+        type = resultType;
+        const attributes = array ? ` t="array" ref="${address(r, c)}:${address(array.er, array.ec)}"` : '';
+        content = `<f${attributes}>${xml(exportFormulaSyntax(cell.v))}</f>${cache}`;
+      } else if (read.spillOwner(index, r, c)) {
+        const result = calculated(r, c);
+        type = result.type;
+        content = result.cache;
       } else if (!cell.type && cellErrorCode.test(cell.v)) {
         type = ' t="e"';
         content = `<v>${xml(cell.v.toUpperCase() === '#CYCLE!' ? '#REF!' : cell.v.toUpperCase())}</v>`;
@@ -444,7 +477,7 @@ export async function exportXlsx(workbook: Workbook): Promise<Blob> {
         content = `<is><t xml:space="preserve">${encodeCellText(value)}</t></is>`;
       }
       if (!rows.has(r)) rows.set(r, []);
-      rows.get(r)!.push(`<c r="${address(r, c)}" s="${s}"${type}>${content}</c>`);
+      rows.get(r)!.push(`<c r="${address(r, c)}" s="${s}"${type}${array ? ' cm="1"' : ''}>${content}</c>`);
     }
     for (const row of [...Object.keys(sheet.heights || {}).map(Number), ...hidden]) {
       if (!rows.has(row)) rows.set(row, []);
@@ -463,12 +496,12 @@ export async function exportXlsx(workbook: Workbook): Promise<Blob> {
     const merges = (sheet.merges || [])
       .map((m) => `<mergeCell ref="${address(m.r, m.c)}:${address(m.er, m.ec)}"/>`)
       .join('');
-    if (linkRels.length) zip.file(`xl/worksheets/_rels/sheet${index + 1}.xml.rels`, header +
-      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${linkRels.join('')}</Relationships>`);
+    if (linkRels.length || tables.relationships || charts.relationships || pivot?.sheetRelationship) zip.file(`xl/worksheets/_rels/sheet${index + 1}.xml.rels`, header +
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${linkRels.join('')}${tables.relationships}${charts.relationships}${pivot?.sheetRelationship || ''}</Relationships>`);
     zip.file(
       `xl/worksheets/sheet${index + 1}.xml`,
       header +
-        `<worksheet xmlns="${NS}" xmlns:r="${REL}">${Object.keys(sheet.autoFilter?.columns || {}).length ? '<sheetPr filterMode="1"/>' : ''}<dimension ref="A1:${address(maxR, maxC)}"/>${sheetViewXml(sheet, index === (workbook.activeTab ?? 0))}<sheetFormatPr defaultRowHeight="18"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${[...rows].sort(([a], [b]) => a - b).map(([r, cells]) => `<row r="${r + 1}"${hidden.has(r) ? ' hidden="1"' : ''}${sheet.heights?.[r] ? ` ht="${sheet.heights[r] * 0.75}" customHeight="1"` : ''}>${cells.join('')}</row>`).join('')}</sheetData>${filterXml(sheet.autoFilter)}${merges ? `<mergeCells count="${sheet.merges!.length}">${merges}</mergeCells>` : ''}${hyperlinks.length ? `<hyperlinks>${hyperlinks.join('')}</hyperlinks>` : ''}<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>${visibilityExtension}</worksheet>`
+        `<worksheet xmlns="${NS}" xmlns:r="${REL}">${sheetPr}<dimension ref="A1:${address(maxR, maxC)}"/>${sheetViewXml(sheet, index === (workbook.activeTab ?? 0))}<sheetFormatPr defaultRowHeight="18"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${[...rows].sort(([a], [b]) => a - b).map(([r, cells]) => `<row r="${r + 1}"${hidden.has(r) ? ' hidden="1"' : ''}${sheet.heights?.[r] ? ` ht="${sheet.heights[r] * 0.75}" customHeight="1"` : ''}>${cells.join('')}</row>`).join('')}</sheetData>${filterXml(sheet.autoFilter)}${merges ? `<mergeCells count="${sheet.merges!.length}">${merges}</mergeCells>` : ''}${rules.conditional}${rules.validations}${hyperlinks.length ? `<hyperlinks>${hyperlinks.join('')}</hyperlinks>` : ''}<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>${print.pageSetup}${charts.sheetXml}${tables.sheetXml}${extensions ? `<extLst>${extensions}</extLst>` : ''}</worksheet>`
     );
   });
   const customFormats = new Map<string, number>();
@@ -503,8 +536,15 @@ export async function exportXlsx(workbook: Workbook): Promise<Blob> {
   zip.file(
     'xl/styles.xml',
     header +
-      `<styleSheet xmlns="${NS}"><numFmts count="${customFormats.size}">${[...customFormats].map(([code, id]) => `<numFmt numFmtId="${id}" formatCode="${xml(code)}"/>`).join('')}</numFmts><fonts count="${styles.length}">${fonts}</fonts><fills count="${styles.length + 2}">${fills}</fills><borders count="2">${borders}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${styles.length}">${xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`
+      `<styleSheet xmlns="${NS}"><numFmts count="${customFormats.size}">${[...customFormats].map(([code, id]) => `<numFmt numFmtId="${id}" formatCode="${xml(code)}"/>`).join('')}</numFmts><fonts count="${styles.length}">${fonts}</fonts><fills count="${styles.length + 2}">${fills}</fills><borders count="2">${borders}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${styles.length}">${xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>${differentialStyles.length ? `<dxfs count="${differentialStyles.length}">${differentialStyles.join('')}</dxfs>` : ''}</styleSheet>`
   );
+  return zip;
+}
+
+export async function exportXlsx(workbook: Workbook, source?: XlsxSource, structurallyEdited = false,
+    onWarning?: (message: string) => void): Promise<Blob> {
+  const generate = () => buildXlsx(workbook, onWarning);
+  const zip = source ? await preserveXlsx(workbook, source, generate, structurallyEdited) : await generate();
   return zip.generateAsync({
     type: 'blob',
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
